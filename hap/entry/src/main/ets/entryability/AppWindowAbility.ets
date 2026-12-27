@@ -4,8 +4,9 @@ import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import native from 'libentry.so';
 import { AndroidAppItem, AppWindowPref, appWindowPrefs, loadCachedAppList } from '../common/AppWindowPrefs';
 import { daemonClient } from '../common/DaemonClient';
-import { getDeviceFormFactor, getHostCapability, isPcDevice, isPhoneStandaloneOnlyMode } from '../common/DeviceProfile';
-import { getAppBundleName } from '../common/UserDirHelper';
+import { getDeviceFormFactor, getHostCapability, isPcDevice } from '../common/DeviceProfile';
+import { backgroundKeepAlive } from '../common/BackgroundKeepAlive';
+import { unparkWindow } from '../common/ResidentAndroid';
 import { hostImeManager } from '../common/HostImeController';
 import { registerActiveBridgeContext } from '../common/ShareAndSafBridge';
 import { initAppLang } from '../common/I18n';
@@ -127,32 +128,17 @@ export default class AppWindowAbility extends UIAbility {
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, TAG, 'AppWindowAbility onCreate');
-    this.syncLangFromDisk();
-    this.parseWant(want, false);
-    const cap = getHostCapability(this.context.filesDir);
-    if (isPhoneStandaloneOnlyMode(cap)) {
-      hilog.info(0x0000, TAG, 'Phone Mode restricts freeform AppWindowAbility -> redirecting to EmulatorWindowAbility');
-      const inst: DeviceInstance | undefined = instanceManager.getById(this.context.filesDir, this.instanceId);
-      const emuWant: Want = {
-        bundleName: getAppBundleName(),
-        abilityName: 'EmulatorWindowAbility',
-        parameters: {
-          'instanceId': this.instanceId,
-          'instanceName': inst ? inst.name : 'Android 14',
-          'resolutionKey': inst ? inst.resolutionKey : '720x1280',
-        },
-      };
-      this.context.startAbility(emuWant).catch(() => {});
-      if (this.androidPkg.length > 0 && daemonClient.isRunning(this.instanceId)) {
-        const compArg: string = String(want.parameters?.['androidComp'] ?? '').trim();
-        const cmd: string = compArg.length > 0
-          ? `LAUNCH_APP 0 ${this.androidPkg} ${compArg}`
-          : `LAUNCH_APP 0 ${this.androidPkg}`;
-        native.daemonWmRpcAsync(this.instanceId, cmd).catch(() => {});
-      }
-      this.context.terminateSelf().catch(() => {});
-      return;
+    backgroundKeepAlive.onAbilityCreate(this.context);
+    AppStorage.setOrCreate<number>('liveAppWindows', (AppStorage.get<number>('liveAppWindows') ?? 0) + 1);
+    // A home-screen icon can start this ability before EntryAbility has ever run.
+    try {
+      native.setSandboxFiles(this.context.filesDir);
+      native.reapOrphans(this.context.filesDir);
+    } catch (_e) {
     }
+    this.syncLangFromDisk();
+    getHostCapability(this.context.filesDir);
+    this.parseWant(want, false);
   }
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
@@ -163,6 +149,7 @@ export default class AppWindowAbility extends UIAbility {
 
   onForeground(): void {
     registerActiveBridgeContext(this.context);
+    backgroundKeepAlive.onAbilityForeground();
     this.syncLangFromDisk();
     try {
       const inst: DeviceInstance | undefined = instanceManager.getFreshById(this.context.filesDir, this.instanceId);
@@ -382,6 +369,9 @@ export default class AppWindowAbility extends UIAbility {
     }
     const pulledBack: boolean = this.localStorage.get<boolean>('pulledBack') ?? false;
     unregisterAbilityWindow(this.winToken);
+    unparkWindow(this.winToken);
+    backgroundKeepAlive.onAbilityDestroy(this.context);
+    AppStorage.setOrCreate<number>('liveAppWindows', Math.max(0, (AppStorage.get<number>('liveAppWindows') ?? 1) - 1));
     if (slot >= 1) {
       const pkg: string = this.androidPkg;
       hostImeManager.unregisterWindow(slot, this.instanceId);

@@ -24,6 +24,7 @@ export interface DaemonRuntimeStatus {
   status: string;
   cpuset: string;
   muted: boolean;
+  suPending: number;       // Apps waiting for a root answer
   activeProcs: number;
   containerRssMb: number;
   hostRssMb: number;
@@ -53,6 +54,7 @@ export function emptyDaemonStatus(instanceId: string): DaemonRuntimeStatus {
     status: tr('已停止', 'Stopped'),
     cpuset: '',
     muted: false,
+    suPending: 0,
     activeProcs: 0,
     containerRssMb: 0,
     hostRssMb: 0,
@@ -72,6 +74,12 @@ export function daemonXComponentId(instanceId: string, slot: number = 0): string
 
 class DaemonClientService {
   private startingIds: Set<string> = new Set<string>();
+  private starts: number = 0;
+
+  /** Changes with every Android start: displays made before that no longer exist. */
+  startCount(): number {
+    return this.starts;
+  }
 
   isStarting(instanceId: string): boolean {
     return this.startingIds.has(instanceId);
@@ -118,6 +126,7 @@ class DaemonClientService {
         dpi: freshInst.dpi,
         enableAudio: freshInst.enableAudio,
         enableRoot: freshInst.enableRoot,
+        enableAppRoot: freshInst.enableAppRoot === true,
         deviceBrand: freshInst.deviceBrand,
         deviceModel: freshInst.deviceModel,
         adbPort: freshInst.adbPort,
@@ -142,6 +151,7 @@ class DaemonClientService {
         width: (overrideW && overrideW > 0) ? overrideW : freshInst.width,
         height: (overrideH && overrideH > 0) ? overrideH : freshInst.height,
       };
+      this.starts++;
       const res: string = await native.daemonStartAsync(cfg);
       hilog.info(0x0000, TAG, 'daemonStartAsync(%{public}s) -> %{public}s', inst.id, res);
       return res;
@@ -184,6 +194,7 @@ class DaemonClientService {
           status: parsed.status ?? base.status,
           cpuset: parsed.cpuset ?? '',
           muted: Boolean(parsed.muted),
+          suPending: parsed.suPending ?? 0,
           activeProcs: parsed.activeProcs ?? 0,
           containerRssMb: parsed.containerRssMb ?? 0,
           hostRssMb: parsed.hostRssMb ?? 0,

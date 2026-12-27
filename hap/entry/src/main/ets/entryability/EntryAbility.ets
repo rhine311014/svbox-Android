@@ -3,6 +3,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { display, window } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import native from 'libentry.so';
+import { backgroundKeepAlive } from '../common/BackgroundKeepAlive';
+import { isResidentEnabled, prestartAndroid } from '../common/ResidentAndroid';
 import { applyImmersiveDecor, updateDecorButtonTheme } from '../common/WindowHelper';
 import { isPcDevice } from '../common/DeviceProfile';
 import { initAppLang } from '../common/I18n';
@@ -20,6 +22,7 @@ const TAG = 'SvboxAndroid';
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | undefined = undefined;
   private launchSeq: number = 0;
+  private startedAtBoot: boolean = false;
 
   private updateAvoidArea(win: window.Window): void {
     try {
@@ -271,8 +274,10 @@ export default class EntryAbility extends UIAbility {
     });
   }
 
-  onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
-    hilog.info(0x0000, TAG, 'EntryAbility onCreate');
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(0x0000, TAG, 'EntryAbility onCreate reason=%{public}d', launchParam.launchReason);
+    this.startedAtBoot = launchParam.launchReason === AbilityConstant.LaunchReason.AUTO_STARTUP;
+    backgroundKeepAlive.onAbilityCreate(this.context);
     registerPrimaryBridgeContext(this.context);
     try {
       native.setSandboxFiles(this.context.filesDir);
@@ -311,6 +316,15 @@ export default class EntryAbility extends UIAbility {
     } catch (_e) {
     }
     this.applyWant(want, false);
+    // An explicit start request carries its own options and is handled by the page.
+    if ((AppStorage.get<string>('autoStart') ?? '').length === 0 && !want.parameters?.['wallStart'] &&
+      !want.parameters?.['stopInstance']) {
+      prestartAndroid(this.context.filesDir, this.context.tempDir).then(() => {
+        if (this.startedAtBoot && isResidentEnabled(this.context.filesDir)) {
+          backgroundKeepAlive.syncKeepAlive(this.context, 1);
+        }
+      });
+    }
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
@@ -326,12 +340,21 @@ export default class EntryAbility extends UIAbility {
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, TAG, 'EntryAbility onNewWant');
+    this.startedAtBoot = false;
     this.applyWant(want, true);
   }
 
   onForeground(): void {
     registerActiveBridgeContext(this.context);
     AppStorage.setOrCreate<boolean>('entryForeground', true);
+    backgroundKeepAlive.onAbilityForeground();
+    if (this.startedAtBoot) {
+      // Started by the system at boot, not by the user: do not stay in front.
+      this.startedAtBoot = false;
+      if (isResidentEnabled(this.context.filesDir)) {
+        this.context.moveAbilityToBackground().catch(() => {});
+      }
+    }
   }
 
   onBackground(): void {
@@ -339,8 +362,14 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
-    hilog.warn(0x0000, TAG, 'EntryAbility onDestroy -> removing tray & fast-killing all container daemons cleanly');
     StatusBarTray.instance().remove();
+    backgroundKeepAlive.onAbilityDestroy(this.context);
+    // Closing the manager must not close Android apps that are open in their own windows.
+    if (!isPcDevice() && (AppStorage.get<number>('liveAppWindows') ?? 0) > 0) {
+      hilog.info(0x0000, TAG, 'EntryAbility onDestroy: app windows still open, keeping Android running');
+      return;
+    }
+    hilog.warn(0x0000, TAG, 'EntryAbility onDestroy -> fast-killing all container daemons cleanly');
     try {
       native.daemonFastKillAll();
       native.fastKillContainer();

@@ -13,6 +13,9 @@ namespace SharedAppPool {
 std::string LayerRoot(const std::string& filesDir);
 bool HasSharedApps(const std::string& filesDir);
 
+// True for an archive of APKs (.xapk / .apks / .apkm), false for a plain APK. Decided by content.
+bool IsPackageBundle(const std::string& srcPath);
+
 // Install an .apk, .xapk, or .apks file into the shared app layer.
 // Returns "OK:<pkg>:<label>" on success or "ERR:<reason>" on failure.
 std::string AddFromPackageFile(const std::string& filesDir,

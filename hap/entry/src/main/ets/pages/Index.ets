@@ -57,6 +57,7 @@ import {
   supportsMultiOpenWall,
   useIntegratedWorkbench
 } from '../common/DeviceProfile';
+import { suAccess } from '../common/SuAccess';
 import { getAppLang, localizeRuntimeStatus, tr } from '../common/I18n';
 import {
   CreateInstanceOptions,
@@ -81,6 +82,7 @@ import { MultiOpenWallView } from '../components/MultiOpenWallView';
 import { checkPhoneRuntimeInstalled, fetchPhoneRuntimeModule, PhoneRuntimeDownloadProgress } from '../common/PhoneRuntimeHelper';
 import { imageManager } from '../common/ImageManager';
 import { daemonClient, DaemonRuntimeStatus } from '../common/DaemonClient';
+import { isResidentEnabled } from '../common/ResidentAndroid';
 import { backgroundKeepAlive } from '../common/BackgroundKeepAlive';
 import { notificationBridge } from '../common/NotificationBridge';
 import { gallerySyncManager } from '../common/GallerySyncHelper';
@@ -698,6 +700,8 @@ struct Index {
     }
   }
 
+  private pageVisible: boolean = false;
+
   aboutToAppear(): void {
     const filesDir: string = this.getSandboxFilesDir();
     const gs: GlobalSettings = instanceManager.getGlobalSettings(filesDir);
@@ -829,6 +833,8 @@ struct Index {
         setTimeout(() => {
           this.startDeviceInstance(primary, autoStart);
         }, 260);
+      } else if (isResidentEnabled(filesDir)) {
+        // EntryAbility has already started Android.
       } else if (this.globalSettings.autoStartFusionOnLaunch && this.globalSettings.fusionDeviceId.length > 0) {
         const fusionTarget: DeviceInstance | undefined = this.getFusionInstance();
         if (fusionTarget && this.isInstanceFirmwareReady(fusionTarget)) {
@@ -854,6 +860,14 @@ struct Index {
     this.pollTimer = setInterval(() => {
       this.pollRuntime();
     }, 500);
+  }
+
+  onPageShow(): void {
+    this.pageVisible = true;
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false;
   }
 
   aboutToDisappear(): void {
@@ -1008,6 +1022,9 @@ struct Index {
         ? fusionId
         : (this.daemonStatuses.length > 0 ? this.daemonStatuses[0].instanceId : (fusionId.length > 0 ? fusionId : this.activeInstanceId));
       const st: DaemonRuntimeStatus = daemonClient.getStatus(focusId, entryFg);
+      if (this.pageVisible) {
+        suAccess.onStatus(focusId, st.suPending, this.getUIContext());
+      }
       const runningChanged: boolean = st.running !== this.running;
       if (runningChanged) {
         this.runAnimated(Motion.SPRING_SMOOTH, Motion.DUR_SHORT, () => {
@@ -1258,7 +1275,10 @@ struct Index {
       const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
       const opts: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
       opts.maxSelectNumber = 1;
-      opts.fileSuffixFilters = [tr('Android 安装包|.apk', 'Android Package|.apk', this.appLang)];
+      opts.fileSuffixFilters = [
+        // ".1": some chat apps save a received .apk as .apk.1
+        tr('Android 安装包|.apk,.xapk,.apks,.apkm,.1', 'Android Package|.apk,.xapk,.apks,.apkm,.1', this.appLang)
+      ];
       const uris: string[] = await docPicker.select(opts);
       if (!uris || uris.length === 0 || !uris[0]) {
         return;
@@ -3660,9 +3680,7 @@ struct Index {
                     SymbolGlyph($r('sys.symbol.cloud_and_arrow_down'))
                       .fontSize(IconSize.XS + 2)
                       .fontColor([$r('sys.color.icon_emphasize')])
-                    Text(isPhoneStandaloneOnlyMode(this.hostCap)
-                      ? tr('GMS', 'GMS', this.appLang)
-                      : tr('固件', 'Firmware', this.appLang))
+                    Text(tr('固件', 'Firmware', this.appLang))
                       .fontSize(FontSize.CAPTION)
                       .fontColor($r('sys.color.font_primary'))
                   }
@@ -3838,9 +3856,7 @@ struct Index {
                     SymbolGlyph($r('sys.symbol.cloud_and_arrow_down'))
                       .fontSize(IconSize.SM)
                       .fontColor([$r('sys.color.icon_emphasize')])
-                    Text(isPhoneStandaloneOnlyMode(this.hostCap)
-                      ? tr('Google 服务', 'Google Services', this.appLang)
-                      : tr('系统固件', 'Firmware', this.appLang))
+                    Text(tr('系统固件', 'Firmware', this.appLang))
                       .fontSize(FontSize.BODY_MD)
                       .fontColor($r('sys.color.font_primary'))
                   }

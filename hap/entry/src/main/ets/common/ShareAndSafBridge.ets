@@ -403,6 +403,11 @@ function resolveIncomingTargetInstance(filesDir: string): DeviceInstance | undef
   return all.length > 0 ? all[0] : undefined;
 }
 
+function showIncomingToast(msg: string): void {
+  AppStorage.setOrCreate<string>('incomingShareToast', msg);
+  AppStorage.setOrCreate<number>('incomingShareToastSeq', (AppStorage.get<number>('incomingShareToastSeq') ?? 0) + 1);
+}
+
 /**
  * HarmonyOS System Share (ohos.want.action.sendData) -> SVBox Emulator.
  * Routes APKs to installer, images/videos to Pictures/HarmonyShare,
@@ -442,22 +447,27 @@ export async function handleIncomingHarmonyShare(
         const cleanName: string = sanitizeIncomingFileName(rawName, `shared_${Date.now()}_${i}.bin`);
         const lowName: string = cleanName.toLowerCase();
 
-        if (lowName.endsWith('.apk') || lowName.endsWith('.xapk')) {
-          const apkStageDir: string = `${tempDir}/incoming_apk`;
-          native.ensureDir(apkStageDir);
-          const apkDst: string = `${apkStageDir}/${cleanName}`;
-          if (copyUriToLocalFile(recUri, apkDst)) {
-            apkCount += 1;
-            if (isRunning) {
-              native.daemonInstallApkAsync(target.id, apkDst).catch((err: Error) => {
+        // ".apk.1": the name some chat apps give a received .apk
+        if (/\.(apk|xapk|apks|apkm)(\.\d+)?$/.test(lowName)) {
+          if (isRunning) {
+            const stageDir: string = `${filesDir}/${target.dataSubdir}/data/local/tmp`;
+            const stageName: string = `_shared_${Date.now()}_${i}.apk`;
+            native.ensureDir(stageDir);
+            if (copyUriToLocalFile(recUri, `${stageDir}/${stageName}`)) {
+              apkCount += 1;
+              native.daemonInstallApkAsync(target.id, `/data/local/tmp/${stageName}`).then((res: string) => {
+                showIncomingToast(res === 'OK'
+                  ? tr(`「${cleanName}」已安装`, `"${cleanName}" installed`, lang)
+                  : tr(`「${cleanName}」安装失败：${res}`, `Could not install "${cleanName}": ${res}`, lang));
+              }).catch((err: Error) => {
                 hilog.warn(0x0000, TAG, 'incoming APK install warn: %{public}s', String(err));
               });
-            } else {
-              // Store in Download/HarmonyShare if device is stopped so user doesn't lose the APK
-              const fallbackDir: string = `${filesDir}/${target.dataSubdir}/data/media/0/Download/HarmonyShare`;
-              native.ensureDir(fallbackDir);
-              copyUriToLocalFile(recUri, `${fallbackDir}/${cleanName}`);
             }
+          } else {
+            // Store in Download/HarmonyShare if device is stopped so user doesn't lose the APK
+            const fallbackDir: string = `${filesDir}/${target.dataSubdir}/data/media/0/Download/HarmonyShare`;
+            native.ensureDir(fallbackDir);
+            if (copyUriToLocalFile(recUri, `${fallbackDir}/${cleanName}`)) apkCount += 1;
           }
         } else if (isMediaRecord(recUtd, cleanName)) {
           const dstDir: string = `${filesDir}/${target.dataSubdir}/data/media/0/Pictures/HarmonyShare`;
@@ -515,8 +525,7 @@ export async function handleIncomingHarmonyShare(
       );
     }
     if (toastMsg.length > 0) {
-      AppStorage.setOrCreate<string>('incomingShareToast', toastMsg);
-      AppStorage.setOrCreate<number>('incomingShareToastSeq', (AppStorage.get<number>('incomingShareToastSeq') ?? 0) + 1);
+      showIncomingToast(toastMsg);
     }
   } catch (e) {
     hilog.error(0x0000, TAG, 'handleIncomingHarmonyShare failed: %{public}s', String(e));

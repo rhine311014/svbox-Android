@@ -397,36 +397,34 @@ int CountCpusetCores(const std::string& spec) {
     return count;
 }
 
-std::string ReadHostHardwareName() {
-    int fd = open("/proc/cpuinfo", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return "ARMv8";
-    std::string content;
-    char buf[4096];
-    ssize_t n = 0;
-    while ((n = read(fd, buf, sizeof(buf))) > 0) {
-        content.append(buf, static_cast<size_t>(n));
-        if (content.size() > 65536) break;
-    }
-    close(fd);
-    size_t pos = 0;
-    while (pos < content.size()) {
-        size_t nl = content.find('\n', pos);
-        if (nl == std::string::npos) nl = content.size();
-        std::string line = content.substr(pos, nl - pos);
-        if (line.rfind("Hardware", 0) == 0) {
-            size_t colon = line.find(':');
-            if (colon != std::string::npos) {
-                std::string val = line.substr(colon + 1);
-                size_t s = val.find_first_not_of(" \t\r\n");
-                size_t e = val.find_last_not_of(" \t\r\n");
-                if (s != std::string::npos && e != std::string::npos && e >= s) {
-                    return val.substr(s, e - s + 1);
-                }
-            }
+// Kernel identity shown to Android apps in place of the phone's own (see the mounts over /proc).
+constexpr char kGuestKernelRelease[] = "5.15.0-android14";
+constexpr char kGuestKernelVersion[] = "#1 SMP PREEMPT";
+
+void StageSyntheticProc(const std::string& dir) {
+    MkdirP(dir);
+    WriteFile(dir + "/version", std::string("Linux version ") + kGuestKernelRelease +
+                                " (build@localhost) " + kGuestKernelVersion + "\n");
+    WriteFile(dir + "/osrelease", std::string(kGuestKernelRelease) + "\n");
+    WriteFile(dir + "/osversion", std::string(kGuestKernelVersion) + "\n");
+    WriteFile(dir + "/ostype", "Linux\n");
+    WriteFile(dir + "/hostname", "localhost\n");
+    // Same for every app and new at each start of Android, like a real boot id.
+    unsigned char r[16] = {};
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        if (read(fd, r, sizeof(r)) != static_cast<ssize_t>(sizeof(r))) {
+            OH_LOG_WARN(LOG_APP, "boot_id: short random read");
         }
-        pos = nl + 1;
+        close(fd);
     }
-    return "ARMv8";
+    r[6] = static_cast<unsigned char>((r[6] & 0x0f) | 0x40);
+    r[8] = static_cast<unsigned char>((r[8] & 0x3f) | 0x80);
+    char id[40];
+    snprintf(id, sizeof(id), "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x\n",
+             r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9],
+             r[10], r[11], r[12], r[13], r[14], r[15]);
+    WriteFile(dir + "/boot_id", id);
 }
 
 void StageSyntheticSysCpu(const std::string& sysCpuDir, int cpuCount, const std::string& profile) {
@@ -2493,7 +2491,7 @@ std::vector<std::string> AndroidRuntime::BaseSvboxArgs(bool includeStorageSubmou
     args.insert(args.end(), {
         "--deny-memfd-prefix", "jit-",
         "--kernel-sysname", "Linux",
-        "--kernel-release", "5.15.0-android14",
+        "--kernel-release", kGuestKernelRelease,
         "--hostname", "localhost",
         "--emulate-mounts",
         "--emulate-bpf",
@@ -2561,6 +2559,12 @@ std::vector<std::string> AndroidRuntime::BaseSvboxArgs(bool includeStorageSubmou
 
     std::vector<std::string> mounts = {
         "-v", "/proc:/proc",
+        "-v", runBase_ + "/proc_id/version:/proc/version:ro,nomnt",
+        "-v", runBase_ + "/proc_id/osrelease:/proc/sys/kernel/osrelease:ro,nomnt",
+        "-v", runBase_ + "/proc_id/osversion:/proc/sys/kernel/version:ro,nomnt",
+        "-v", runBase_ + "/proc_id/ostype:/proc/sys/kernel/ostype:ro,nomnt",
+        "-v", runBase_ + "/proc_id/hostname:/proc/sys/kernel/hostname:ro,nomnt",
+        "-v", runBase_ + "/proc_id/boot_id:/proc/sys/kernel/random/boot_id:ro,nomnt",
         "-v", "/dev/null:/dev/null",
         "-v", "/dev/zero:/dev/zero",
         "-v", "/dev/urandom:/dev/urandom",
@@ -4758,6 +4762,7 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
     StageSyntheticPowerSupply(runBase_ + "/sys_power_supply");
     StageSyntheticThermal(runBase_ + "/sys_thermal");
     StageSyntheticSysNet(runBase_ + "/sys_net", ethMac);
+    StageSyntheticProc(runBase_ + "/proc_id");
 
     for (const char* sub : { "", "/foreground", "/background", "/system-background", "/top-app" }) {
         const std::string base = runBase_ + "/cpuset" + sub;
@@ -4795,6 +4800,9 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
     const int32_t overrideDpi = customDpi_.load();
     const int32_t targetDpi = overrideDpi > 0 ? overrideDpi : ComputeDpiForResolution(width, height);
     const bool allowRoot = enableRoot_.load();
+    const std::string suHostSo = "/data/storage/el1/bundle/libs/arm64/libsvbox_su.so";
+    const std::string suGuestPath = "/system/xbin/su";
+    const bool allowAppRoot = enableAppRoot_.load() && FileExists(suHostSo);
     const int32_t targetAdbPort = adbPort_.load();
     std::string devBrandSnap;
     std::string devModelSnap;
@@ -4821,25 +4829,10 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
                                 ":14/UD2A.240505.001.W1/" + buildInc + ":" + buildType + "/" + buildTags;
     const std::string buildDesc = effDevice + "-" + buildType + " 14 UD2A.240505.001.W1 " + buildInc + " " + buildTags;
 
-    const std::string hostHw = ReadHostHardwareName();
-    std::string socManuf = "ARM";
-    std::string socModel = hostHw;
-    {
-        size_t sp = hostHw.find(' ');
-        if (sp != std::string::npos && sp > 0 && sp + 1 < hostHw.size()) {
-            socManuf = hostHw.substr(0, sp);
-            socModel = hostHw.substr(sp + 1);
-        }
-    }
-    std::string hwName;
-    for (char c : socModel) {
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
-            hwName.push_back(c);
-        } else if (c >= 'A' && c <= 'Z') {
-            hwName.push_back(static_cast<char>(c - 'A' + 'a'));
-        }
-    }
-    if (hwName.empty()) hwName = effDevice;
+    // A generic chip: the phone's own chip name is not passed on.
+    const std::string socManuf = "ARM";
+    const std::string socModel = "ARMv8";
+    const std::string hwName = "armv8";
     procCmdline_ = "androidboot.hardware=" + hwName +
                    " androidboot.verifiedbootstate=green"
                    " androidboot.vbmeta.device_state=locked"
@@ -4880,7 +4873,7 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
     deviceProps += "ro.soc.model=" + socModel + "\n";
     deviceProps += "ro.hardware=" + hwName + "\n";
     deviceProps += "ro.boot.hardware=" + hwName + "\n";
-    deviceProps += "ro.hardware.chipname=" + hostHw + "\n";
+    deviceProps += "ro.hardware.chipname=" + socModel + "\n";
     deviceProps += "ro.board.platform=" + socModel + "\n";
     deviceProps += "ro.product.board=" + socModel + "\n";
     deviceProps += "vendor.bt.rootcanal_mac_address=" + btMac + "\n";
@@ -5239,6 +5232,7 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
             auto tab = line.find('\t');
             if (tab == std::string::npos || tab == 0 || tab + 1 >= line.size()) continue;
             std::string guestPath = line.substr(0, tab);
+            if (allowAppRoot && guestPath == suGuestPath) continue; // Replaced by libsvbox_su.so below
             auto tab2 = line.find('\t', tab + 1);
             std::string soName = (tab2 == std::string::npos)
                 ? line.substr(tab + 1)
@@ -5287,6 +5281,10 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
             mapOut += "/vendor/bin/hw/svbox-codec2-service\t";
             mapOut += codec2HostSo;
             mapOut.push_back('\n');
+            ++mappedCount;
+        }
+        if (allowAppRoot) {
+            mapOut += suGuestPath + "\t" + suHostSo + "\n";
             ++mappedCount;
         }
         if (mappedCount > 0) {
@@ -5755,7 +5753,32 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
                 logLine("Staged 32-bit guest GPU libs: " + std::to_string(gpu32Copied) + "/14");
             }
         }
-        if (!allowRoot) {
+        // App-level root: the set-user-ID `su` shadows the image's own one. svbox takes the
+        // mode from this staged copy and, on Tier 1S, the code from the signed bundle file.
+        bool appRootReady = false;
+        if (allowAppRoot) {
+            const std::string suDst = injectLayer_ + suGuestPath;
+            struct stat suSt = {};
+            MkdirP(injectLayer_ + "/system/xbin");
+            if (CopyRegularFile(suHostSo, suDst) && chmod(suDst.c_str(), 04755) == 0 &&
+                stat(suDst.c_str(), &suSt) == 0 && (suSt.st_mode & S_ISUID)) {
+                svbox_su::BrokerConfig suCfg;
+                suCfg.sockPath = sockDir + "/svbox_su";
+                suCfg.pidIdsDir = runBase_ + "/tmpfs/.pid_ids";
+                suCfg.packagesListPath = dataBase_ + "/data/system/packages.list";
+                suCfg.policyPath = dataBase_ + "/su_policy.tsv";
+                std::string suErr;
+                suBroker_.Stop();
+                appRootReady = suBroker_.Start(suCfg, &suErr);
+                if (!appRootReady) logLine("App root: broker failed to start: " + suErr);
+            } else {
+                logLine("App root: cannot stage a set-user-ID su at " + suDst + " errno=" + std::to_string(errno));
+            }
+            if (!appRootReady) unlink(suDst.c_str());
+        } else if (enableAppRoot_.load()) {
+            logLine("App root: missing " + suHostSo);
+        }
+        if (!allowRoot && !appRootReady) {
             MkdirP(injectLayer_ + "/system/xbin");
             WriteFile(injectLayer_ + "/system/xbin/.wh.su", "");
         }
@@ -5778,7 +5801,8 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
                 ", audioHal=" + std::to_string(!audioHalPath_.empty()) +
                 ", cameraStub=" + std::to_string(!cameraSvcPath_.empty()) +
                 ", hostIme=" + std::to_string(hasHostIme) +
-                ", root=" + std::to_string(allowRoot) + ")");
+                ", root=" + std::to_string(allowRoot) +
+                ", appRoot=" + std::to_string(appRootReady) + ")");
     }
 
     // Start Layer 2 ohos_bridge services (display, evdev touch/kbd/gamepad, OHAudio, USB/serial)
@@ -6881,6 +6905,7 @@ std::string AndroidRuntime::Stop() {
         std::lock_guard<std::mutex> lk(wmEventMu_);
         wmEventQueue_.clear();
     }
+    suBroker_.Stop();
     if (lmkdThread_.joinable()) {
         lmkdThread_.join();
     }
@@ -6931,6 +6956,7 @@ std::string AndroidRuntime::InstallApkSync(const std::string& guestApkPath) {
     chmod((dataBase_ + "/data/local/tmp").c_str(), 0771);
     chmod(hostApkPath.c_str(), 0644);
     ForgetOwnerDbTree(dataBase_ + "/owner.db", { hostApkPath });
+    if (SharedAppPool::IsPackageBundle(hostApkPath)) return InstallBundle(hostApkPath);
 
     auto runInstall = [&](bool bypassLowSdk) -> std::string {
         std::vector<std::string> argv = BaseSvboxArgs();
@@ -7015,6 +7041,37 @@ std::string AndroidRuntime::InstallApkSync(const std::string& guestApkPath) {
         return "ERROR: 该 APK 要求的 Android 版本与当前 Android 14 不兼容 (" + output + ")";
     }
     return output.empty() ? "ERROR: pm install 返回空结果" : ("ERROR: " + output);
+}
+
+// .xapk / .apks / .apkm: several APKs of one app in an archive, with optional game data (OBB).
+std::string AndroidRuntime::InstallBundle(const std::string& hostBundlePath) {
+    const std::string work = hostBundlePath + ".d";
+    RemoveDirRecursive(work);
+    const std::string added = SharedAppPool::AddFromPackageFile(work, hostBundlePath);
+    unlink(hostBundlePath.c_str());
+    if (added.rfind("OK:", 0) != 0) {
+        RemoveDirRecursive(work);
+        return "ERROR: " + (added.size() > 4 ? added.substr(4) : added);
+    }
+    const std::string pkg = added.substr(3, added.find(':', 3) - 3);
+    std::string res = InstallSharedPkgSync(SharedAppPool::GetSharedPkgDir(work, pkg));
+    if (res == "OK") {
+        const std::string obbRel = "/data/media/0/Android/obb/" + pkg;
+        const std::string obbSrc = SharedAppPool::LayerRoot(work) + obbRel;
+        if (DIR* d = opendir(obbSrc.c_str())) {
+            MkdirP(dataBase_ + obbRel);
+            while (struct dirent* de = readdir(d)) {
+                if (de->d_name[0] == '.') continue;
+                const std::string dst = dataBase_ + obbRel + "/" + de->d_name;
+                if (rename((obbSrc + "/" + de->d_name).c_str(), dst.c_str()) != 0) {
+                    res = "ERROR: 应用已安装，但数据包写入失败（请检查存储空间）";
+                }
+            }
+            closedir(d);
+        }
+    }
+    RemoveDirRecursive(work);
+    return res;
 }
 
 std::string AndroidRuntime::InstallSharedPkgSync(const std::string& hostPkgDir) {

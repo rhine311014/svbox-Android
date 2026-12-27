@@ -33,6 +33,8 @@ import {
 import { daemonClient, DaemonRuntimeStatus } from '../common/DaemonClient';
 import { getAppLang, tr } from '../common/I18n';
 import { imageManager } from '../common/ImageManager';
+import { LocationPanel } from './LocationPanel';
+import { RootAccessPanel } from './RootAccessPanel';
 import { resolveBestBackupDir, resolveBestShareDir } from '../common/UserDirHelper';
 import {
   TANGO_OTA_PRESETS,
@@ -199,6 +201,7 @@ export struct DeviceSettingsSheet {
   @State private draftDpi: number = 320;
   @State private draftEnableAudio: boolean = true;
   @State private draftEnableRoot: boolean = true;
+  @State private draftEnableAppRoot: boolean = false;
   @State private draftEnableGms: boolean = false;
   @State private draftGmsMode: string = 'none';
   @State private draftKeepAlive: boolean = true;
@@ -272,6 +275,7 @@ export struct DeviceSettingsSheet {
       this.draftDpi = snap.dpi;
       this.draftEnableAudio = snap.enableAudio;
       this.draftEnableRoot = snap.enableRoot;
+      this.draftEnableAppRoot = snap.enableAppRoot === true;
       this.draftGmsMode = normalizeGmsMode(snap.gmsMode, snap.enableGms);
       this.draftEnableGms = this.draftGmsMode !== 'none';
       this.draftKeepAlive = snap.keepAlive;
@@ -352,6 +356,7 @@ export struct DeviceSettingsSheet {
       this.draftDpi !== b.dpi ||
       this.draftEnableAudio !== b.enableAudio ||
       this.draftEnableRoot !== b.enableRoot ||
+      this.draftEnableAppRoot !== (b.enableAppRoot === true) ||
       this.draftGmsMode !== normalizeGmsMode(b.gmsMode, b.enableGms) ||
       this.draftKeepAlive !== b.keepAlive ||
       normalizeDisplayHost(this.draftDisplayHost, b.scenario) !== normalizeDisplayHost(b.displayHost, b.scenario) ||
@@ -382,6 +387,7 @@ export struct DeviceSettingsSheet {
       this.draftDpi !== 320 ||
       this.draftEnableAudio !== true ||
       this.draftEnableRoot !== true ||
+      this.draftEnableAppRoot !== false ||
       this.draftGmsMode !== 'none' ||
       this.draftKeepAlive !== true ||
       this.draftCloseAction !== 'background' ||
@@ -459,7 +465,7 @@ export struct DeviceSettingsSheet {
 
   private formatDeviceModelPresetLabel(preset: DeviceModelPreset): string {
     if (preset.brand.length === 0 && preset.model.length === 0) {
-      return tr('默认（系统自动识别）', 'Default (Auto)', this.appLang);
+      return tr('默认虚拟机型', 'Default Virtual Model', this.appLang);
     }
     return preset.label;
   }
@@ -952,6 +958,7 @@ export struct DeviceSettingsSheet {
       this.draftDpi = 320;
       this.draftEnableAudio = true;
       this.draftEnableRoot = true;
+      this.draftEnableAppRoot = false;
       this.draftEnableGms = false;
       this.draftGmsMode = 'none';
       this.draftKeepAlive = true;
@@ -996,6 +1003,7 @@ export struct DeviceSettingsSheet {
     next.dpi = this.draftDpi;
     next.enableAudio = this.draftEnableAudio;
     next.enableRoot = this.draftEnableRoot;
+    next.enableAppRoot = this.draftEnableAppRoot;
     next.gmsMode = this.draftGmsMode;
     next.enableGms = this.draftGmsMode !== 'none';
     next.keepAlive = this.draftKeepAlive;
@@ -2552,6 +2560,13 @@ export struct DeviceSettingsSheet {
       .backgroundColor($r('sys.color.comp_background_primary'))
       .border({ width: 0.6, color: $r('sys.color.comp_divider') })
       .alignItems(HorizontalAlign.Start)
+
+      if (this.instance) {
+        LocationPanel({
+          dataSubdir: this.instance.dataSubdir,
+          onToast: (msg: string): void => { this.onToast(msg); }
+        })
+      }
     }
     .width('100%')
   }
@@ -2909,6 +2924,19 @@ export struct DeviceSettingsSheet {
           checked: this.draftEnableRoot,
           onToggle: (v: boolean) => { this.draftEnableRoot = v; }
         })
+        Divider().color($r('sys.color.comp_divider')).opacity(0.35)
+        SettingsToggleRow({
+          title: tr('允许应用申请 ROOT 权限', 'Let Apps Request Root', this.appLang),
+          desc: tr('为 Android 应用提供 su，每个应用首次使用时弹窗询问；仅作用于这台 Android 设备内部，不影响鸿蒙系统（重启生效）', 'Provide su to Android apps and ask you per app. Affects only this Android device, not HarmonyOS (restart required)', this.appLang),
+          checked: this.draftEnableAppRoot,
+          onToggle: (v: boolean) => { this.draftEnableAppRoot = v; }
+        })
+        if (this.draftEnableAppRoot && this.instance) {
+          RootAccessPanel({
+            instanceId: this.instance.id,
+            onToast: (msg: string): void => { this.onToast(msg); }
+          })
+        }
         Divider().color($r('sys.color.comp_divider')).opacity(0.35)
         SettingsToggleRow({
           title: tr('启用共享应用库（单次安装多设备共用）', 'Shared App Library (Install Once, Use Everywhere)', this.appLang),

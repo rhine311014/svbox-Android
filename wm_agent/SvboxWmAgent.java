@@ -228,6 +228,15 @@ public class SvboxWmAgent {
             pkgWatchThread.setDaemon(true);
             pkgWatchThread.start();
 
+            Thread locationThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    locationLoop();
+                }
+            }, "svbox-location");
+            locationThread.setDaemon(true);
+            locationThread.start();
+
             Thread dexoptThread = new Thread(new Runnable() {
                 @Override
                 public void run() {
@@ -1561,6 +1570,120 @@ public class SvboxWmAgent {
         int nl = sec.indexOf('\n', valStart);
         String tok = nl > valStart ? sec.substring(valStart, nl) : sec.substring(valStart);
         return parseOrientationToken(tok);
+    }
+
+    // Written by SVBox: "latitude,longitude[,accuracy in metres]"; missing or empty = no position.
+    private static final String LOCATION_FILE = "/data/local/tmp/svbox_wm/location.conf";
+    private static final String[] LOCATION_PROVIDERS = {"gps", "network", "fused"};
+    private static final String SHELL_PKG = "com.android.shell";
+
+    /** Returns {latitude, longitude, accuracy}, or null when no valid position is set. */
+    static double[] parseLocation(String line) {
+        if (line == null) return null;
+        String[] p = line.trim().split(",");
+        if (p.length < 2) return null;
+        try {
+            double lat = Double.parseDouble(p[0].trim());
+            double lon = Double.parseDouble(p[1].trim());
+            double acc = p.length > 2 ? Double.parseDouble(p[2].trim()) : 10.0;
+            if (!(Math.abs(lat) <= 90.0) || !(Math.abs(lon) <= 180.0) || !(acc > 0.0 && acc <= 10000.0)) {
+                return null;
+            }
+            return new double[] {lat, lon, acc};
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String readFirstLine(String path) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(path))) {
+            return r.readLine();
+        } catch (java.io.IOException e) {
+            return null;
+        }
+    }
+
+    private static void callLocation(Object svc, String name, Object... args) throws Exception {
+        for (Method m : svc.getClass().getMethods()) {
+            if (m.getName().equals(name) && m.getParameterTypes().length == args.length) {
+                m.invoke(svc, args);
+                return;
+            }
+        }
+        throw new NoSuchMethodException(name);
+    }
+
+    /** The position apps get is the one set in SVBox; the phone's own position is never read. */
+    private void locationLoop() {
+        Object svc = null;
+        boolean active = false;
+        boolean cleaned = false; // Providers of an earlier agent process are gone
+        long retryAtMs = 0;
+        while (true) {
+            try {
+                Thread.sleep(1000);
+                double[] pos = parseLocation(readFirstLine(LOCATION_FILE));
+                if (pos == null && !active && cleaned) continue;
+                if (System.currentTimeMillis() < retryAtMs) continue;
+                if (!isProxyAlive(svc)) {
+                    active = false;
+                    svc = asInterface("android.location.ILocationManager$Stub",
+                            Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
+                                    .invoke(null, "location"));
+                    if (svc == null) continue;
+                }
+                if (pos == null) {
+                    for (String p : LOCATION_PROVIDERS) {
+                        try {
+                            callLocation(svc, "removeTestProvider", p, SHELL_PKG, null);
+                        } catch (java.lang.reflect.InvocationTargetException notOurs) {
+                            // Nothing was set for this provider
+                        }
+                    }
+                    if (active) log("Location cleared");
+                    active = false;
+                    cleaned = true;
+                    continue;
+                }
+                if (!active) {
+                    runShellQuick("cmd appops set 2000 android:mock_location allow");
+                    runShellQuick("cmd location set-location-enabled true");
+                    Class<?> bc = Class.forName("android.location.provider.ProviderProperties$Builder");
+                    Object b = bc.getConstructor().newInstance();
+                    bc.getMethod("setHasAltitudeSupport", boolean.class).invoke(b, true);
+                    bc.getMethod("setAccuracy", int.class).invoke(b, 1); // ACCURACY_FINE
+                    bc.getMethod("setPowerUsage", int.class).invoke(b, 1); // POWER_USAGE_LOW
+                    Object props = bc.getMethod("build").invoke(b);
+                    for (String p : LOCATION_PROVIDERS) {
+                        callLocation(svc, "addTestProvider", p, props,
+                                java.util.Collections.emptyList(), SHELL_PKG, null);
+                        callLocation(svc, "setTestProviderEnabled", p, true, SHELL_PKG, null);
+                    }
+                    active = true;
+                    log("Location set by SVBox is active");
+                }
+                Class<?> lc = Class.forName("android.location.Location");
+                long bootNs = ((Long) Class.forName("android.os.SystemClock")
+                        .getMethod("elapsedRealtimeNanos").invoke(null)).longValue();
+                for (String p : LOCATION_PROVIDERS) {
+                    Object loc = lc.getConstructor(String.class).newInstance(p);
+                    lc.getMethod("setLatitude", double.class).invoke(loc, pos[0]);
+                    lc.getMethod("setLongitude", double.class).invoke(loc, pos[1]);
+                    lc.getMethod("setAccuracy", float.class).invoke(loc, (float) pos[2]);
+                    lc.getMethod("setAltitude", double.class).invoke(loc, 0.0);
+                    lc.getMethod("setTime", long.class).invoke(loc, System.currentTimeMillis());
+                    lc.getMethod("setElapsedRealtimeNanos", long.class).invoke(loc, bootNs);
+                    callLocation(svc, "setTestProviderLocation", p, loc, SHELL_PKG, null);
+                }
+            } catch (InterruptedException e) {
+                return;
+            } catch (Throwable t) {
+                Throwable cause = t.getCause() != null ? t.getCause() : t;
+                log("locationLoop warning: " + cause);
+                active = false;
+                retryAtMs = System.currentTimeMillis() + 10000;
+            }
+        }
     }
 
     private void systemBarWatchLoop() {

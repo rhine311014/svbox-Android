@@ -682,6 +682,21 @@ std::string GetSharedPkgDir(const std::string& filesDir, const std::string& pkg)
     return FileExists(p + "/base.apk") ? p : "";
 }
 
+bool IsPackageBundle(const std::string& srcPath) {
+    int fd = open(srcPath.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st = {};
+    std::vector<ZipEntry> entries;
+    const bool ok = fstat(fd, &st) == 0 && ReadZipEntries(fd, static_cast<uint64_t>(st.st_size), entries);
+    close(fd);
+    bool hasApk = false;
+    for (const auto& e : entries) {
+        if (e.name == "AndroidManifest.xml") return false;
+        if (EndsWithCI(e.name, ".apk")) hasApk = true;
+    }
+    return ok && hasApk;
+}
+
 std::string AddFromPackageFile(const std::string& filesDir,
                                const std::string& srcPath,
                                const std::string& hintLabel) {

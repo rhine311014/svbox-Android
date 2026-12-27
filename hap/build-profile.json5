@@ -28,6 +28,7 @@
       },
       {
         "name": "phoneLocal",
+        "signingConfig": "default",
         "bundleName": "org.svbox.android.phonetest",
         "label": "$string:app_name_phone_test",
         "targetSdkVersion": "26.0.0",
@@ -42,8 +43,12 @@
       }
     ],
     "buildModeSet": [
-      { "name": "debug" },
-      { "name": "release" }
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
     ]
   },
   "modules": [
@@ -53,11 +58,16 @@
       "targets": [
         {
           "name": "default",
-          "applyToProducts": ["default"]
+          "applyToProducts": [
+            "default"
+          ]
         },
         {
           "name": "phone",
-          "applyToProducts": ["phone", "phoneLocal"]
+          "applyToProducts": [
+            "phone",
+            "phoneLocal"
+          ]
         }
       ]
     },
@@ -67,11 +77,16 @@
       "targets": [
         {
           "name": "default",
-          "applyToProducts": ["default"]
+          "applyToProducts": [
+            "default"
+          ]
         },
         {
           "name": "phone",
-          "applyToProducts": ["phone", "phoneLocal"]
+          "applyToProducts": [
+            "phone",
+            "phoneLocal"
+          ]
         }
       ]
     }

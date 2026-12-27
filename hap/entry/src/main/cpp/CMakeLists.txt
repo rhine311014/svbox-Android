@@ -51,6 +51,7 @@ add_library(entry SHARED
     userspace_exec.cpp
     userspace_exec_tramp.S
     xz_tiny.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../su/su_broker.cpp
     ${SVBOX_BUILTIN_DAEMONS}
     ${SVBOX_NET_DAEMON_SRCS}
 )
@@ -108,6 +109,21 @@ target_link_options(svbox_bench_guest PRIVATE
     -nostdlib -pie -Wl,--no-dynamic-linker -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096
 )
 
+# Freestanding zero-libc set-user-ID `su` for app-level root, packaged & signed alongside
+# libentry.so. Must stay static: see the header comment of su/svbox_su.c.
+add_executable(svbox_su ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../su/svbox_su.c)
+set_target_properties(svbox_su PROPERTIES
+    PREFIX "lib"
+    SUFFIX ".so"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
+)
+target_compile_options(svbox_su PRIVATE
+    -O2 -Wall -Wextra -fPIE -fno-stack-protector -ffreestanding -fno-builtin
+)
+target_link_options(svbox_su PRIVATE
+    -nostdlib -pie -Wl,--no-dynamic-linker -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096
+)
+
 if(DEFINED SVBOX_PHONE_TARGET AND SVBOX_PHONE_TARGET)
     target_compile_definitions(entry PRIVATE SVBOX_PHONE_TARGET=1)
 endif()
@@ -120,6 +136,7 @@ endif()
 
 target_include_directories(entry PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../gpu/ohos_host
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../su
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../svbox/src/payload/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../svbox/tools/net
 )

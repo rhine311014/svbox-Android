@@ -55,8 +55,8 @@ export function isWcmNativeTestAvailable(cap?: HostCapabilityInfo | null): boole
  * Returns true when running in Phone Mode:
  * - Built as the Phone target (`cap.phoneTargetBuild === true`, including phoneLocal test builds), OR
  * - Running on a HarmonyOS phone or foldable form factor.
- * Phone Mode is currently restricted to Traditional Emulator Standalone Window mode
- * (Freeform / Fusion app windows will open in a future release).
+ * Phone Mode has no embedded Multi-Open Wall; Android apps open as full-screen
+ * `AppWindowAbility` windows and the full desktop as an `EmulatorWindowAbility` window.
  */
 export function isPhoneStandaloneOnlyMode(cap?: HostCapabilityInfo | null): boolean {
   if (cap && cap.phoneTargetBuild !== undefined) {
@@ -75,11 +75,11 @@ export function isPhoneStandaloneOnlyMode(cap?: HostCapabilityInfo | null): bool
 }
 
 /**
- * Whether Fusion / Freeform standalone app windows (`AppWindowAbility`) are enabled.
- * Enabled on PC & Tablet desktop builds; deferred to a future release in Phone Mode.
+ * Whether Fusion / standalone app windows (`AppWindowAbility`) are enabled.
+ * On a phone each Android app fills the screen like a native app and can be pinned to the home screen.
  */
-export function supportsFreeformAppWindow(cap?: HostCapabilityInfo | null): boolean {
-  return !isPhoneStandaloneOnlyMode(cap);
+export function supportsFreeformAppWindow(_cap?: HostCapabilityInfo | null): boolean {
+  return true;
 }
 
 /**

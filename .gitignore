@@ -38,6 +38,7 @@ hap/hnp/
 hap/build/
 hap/*.hap
 hap/local.properties
+hap/.sign/
 *.p12
 *.p7b
 *.cer
@@ -83,3 +84,13 @@ hap/entry/src/main/resources/rawfile/svbox_guest.ver
 hap/entry/src/main/resources/rawfile/signed_elf_manifest.tsv
 hap/android14_core/src/main/resources/rawfile/signed_elf_manifest.tsv
 third_party_signed_libs/
+
+# UI test build (generated)
+ui_test/project/
+ui_test/build.log
+
+# IDE files and built binaries
+hap/.idea/
+hap/.clangd
+hap/.clang-tidy
+codec2_hal/svbox-codec2-service

@@ -52,8 +52,8 @@ export function formatBaseImageLabel(id: string, lang?: string): string {
 }
 
 export function formatRunModeLabel(runMode: string, lang?: string): string {
-  if (isPhoneStandaloneOnlyMode()) {
-    return tr('传统模拟器（独立窗口）', 'Classic Emulator (Standalone)', lang);
+  if (isPhoneStandaloneOnlyMode() && runMode === 'multiwindow') {
+    return tr('应用模式（每个应用独立打开）', 'App Mode (Each App Opens on Its Own)', lang);
   }
   return runMode === 'multiwindow'
     ? tr('应用融合（自由窗口）', 'App Fusion (Freeform)', lang)
@@ -98,7 +98,8 @@ export interface DeviceInstance {
   scenario: string;        // 'normal' | 'multiopen' | 'extreme' | 'performance'
   compactDisk: boolean;
   enableAudio: boolean;
-  enableRoot: boolean;
+  enableRoot: boolean;     // root over adb
+  enableAppRoot?: boolean; // authorized `su` for apps; absent in older records = off
   enableGms: boolean;
   gmsMode: string;         // 'none' | 'microg' | 'full'
   useSharedApps: boolean;  // true: mount shared_apps_layer read-only
@@ -138,6 +139,7 @@ export interface GlobalSettings {
   sortBy: string;            // 'index' | 'time' | 'name'
   viewMode: string;          // 'card' | 'compact'
   fusionDeviceId: string;    // Global single Fusion Mode ('融合模式') device ID, or '' for none
+  residentAndroid?: boolean;        // 手机/平板：安卓随 SVBox 启动并常驻后台
   autoStartFusionOnLaunch: boolean; // 启动应用时自动后台拉起融合模式
   bridgeNotifications: boolean;     // 融合模式 Android 通知桥接至鸿蒙系统通知栏
   wallResolutionKey: string;        // 嵌入管理器多开墙统一分辨率/比例
@@ -157,6 +159,7 @@ interface PersistedStateV2 {
   nextIndex: number;
   instances: DeviceInstance[];
   globalSettings: GlobalSettings;
+  phoneAppMode?: boolean; // Phone Mode data already moved from "desktop only" to app windows
 }
 
 export function defaultGlobalSettings(): GlobalSettings {
@@ -168,6 +171,7 @@ export function defaultGlobalSettings(): GlobalSettings {
     sortBy: 'index',
     viewMode: 'card',
     fusionDeviceId: 'inst_0',
+    residentAndroid: true,
     autoStartFusionOnLaunch: false,
     bridgeNotifications: true,
     wallResolutionKey: '960x540',
@@ -245,6 +249,7 @@ export function cloneInstanceRecord(src: DeviceInstance): DeviceInstance {
     compactDisk: src.compactDisk,
     enableAudio: src.enableAudio,
     enableRoot: src.enableRoot,
+    enableAppRoot: src.enableAppRoot === true,
     enableGms: resolvedGmsMode !== 'none',
     gmsMode: resolvedGmsMode,
     useSharedApps: src.useSharedApps !== false,
@@ -348,13 +353,9 @@ class InstanceManagerStore {
 
   private syncFusionRunModes(): void {
     if (isPhoneStandaloneOnlyMode()) {
-      this.settings.fusionDeviceId = '';
-      this.settings.autoStartFusionOnLaunch = false;
       for (let i: number = 0; i < this.instances.length; i++) {
-        this.instances[i].runMode = 'emulator';
         this.instances[i].displayHost = 'standalone';
       }
-      return;
     }
     const fid: string = this.settings.fusionDeviceId;
     let found: boolean = false;
@@ -391,7 +392,7 @@ class InstanceManagerStore {
       androidVersion: 'Android 14',
       baseImageId: 'redroid14',
       dataSubdir: 'userdata14',
-      runMode: isPhoneStandaloneOnlyMode(cap) ? 'emulator' : (legacy.runMode === 'emulator' ? 'emulator' : 'multiwindow'),
+      runMode: isPhoneStandaloneOnlyMode(cap) ? 'multiwindow' : (legacy.runMode === 'emulator' ? 'emulator' : 'multiwindow'),
       resolutionKey: preset.key,
       width: preset.w,
       height: preset.h,
@@ -409,6 +410,7 @@ class InstanceManagerStore {
       compactDisk: false,
       enableAudio: true,
       enableRoot: true,
+      enableAppRoot: false,
       enableGms: false,
       gmsMode: 'none',
       useSharedApps: true,
@@ -465,6 +467,7 @@ class InstanceManagerStore {
                 sortBy: parsed.globalSettings.sortBy ?? def.sortBy,
                 viewMode: parsed.globalSettings.viewMode ?? def.viewMode,
                 fusionDeviceId: migratedFusionId,
+                residentAndroid: parsed.globalSettings.residentAndroid !== false,
                 autoStartFusionOnLaunch: parsed.globalSettings.autoStartFusionOnLaunch ?? def.autoStartFusionOnLaunch,
                 bridgeNotifications: parsed.globalSettings.bridgeNotifications ?? def.bridgeNotifications,
                 wallResolutionKey: parsed.globalSettings.wallResolutionKey ?? def.wallResolutionKey,
@@ -480,7 +483,14 @@ class InstanceManagerStore {
               };
             }
             initAppLang(this.settings.language);
+            // Earlier phone builds forced fusionDeviceId to ''. Bind the first device once;
+            // afterwards the user's own choice is kept.
+            const migratePhone: boolean = isPhoneStandaloneOnlyMode() && parsed.phoneAppMode !== true;
+            if (migratePhone && this.settings.fusionDeviceId.length === 0) {
+              this.settings.fusionDeviceId = this.instances[0].id;
+            }
             this.syncFusionRunModes();
+            if (migratePhone) this.persist();
             return;
           }
         }
@@ -504,6 +514,7 @@ class InstanceManagerStore {
         nextIndex: this.nextIndex,
         instances: this.instances,
         globalSettings: this.settings,
+        phoneAppMode: isPhoneStandaloneOnlyMode(),
       };
       const f: fileIo.File = fileIo.openSync(
         this.filePath,
@@ -620,8 +631,8 @@ class InstanceManagerStore {
       this.nextIndex += 1;
       const now: number = Date.now() + i;
       const id: string = `inst_${now}_${idx}`;
-      // Globally only 1 device may be bound to Fusion Mode ('multiwindow'); disabled in Phone Mode.
-      const resolvedRunMode: string = (!isPhoneStandaloneOnlyMode(cap) && this.settings.fusionDeviceId.length === 0 && i === 0 && opts.runMode === 'multiwindow')
+      // Globally only 1 device may be bound to Fusion Mode ('multiwindow').
+      const resolvedRunMode: string = (this.settings.fusionDeviceId.length === 0 && i === 0 && opts.runMode === 'multiwindow')
         ? 'multiwindow'
         : 'emulator';
       if (resolvedRunMode === 'multiwindow') {
@@ -653,6 +664,7 @@ class InstanceManagerStore {
         compactDisk: opts.compactDisk,
         enableAudio: true,
         enableRoot: true,
+        enableAppRoot: false,
         enableGms: resolvedGmsMode !== 'none',
         gmsMode: resolvedGmsMode,
         useSharedApps: true,
@@ -777,6 +789,7 @@ class InstanceManagerStore {
       sortBy: this.settings.sortBy,
       viewMode: this.settings.viewMode,
       fusionDeviceId: this.settings.fusionDeviceId,
+      residentAndroid: this.settings.residentAndroid !== false,
       autoStartFusionOnLaunch: this.settings.autoStartFusionOnLaunch,
       bridgeNotifications: this.settings.bridgeNotifications,
       wallResolutionKey: this.settings.wallResolutionKey,
@@ -803,6 +816,7 @@ class InstanceManagerStore {
       sortBy: next.sortBy,
       viewMode: next.viewMode,
       fusionDeviceId: next.fusionDeviceId ?? '',
+      residentAndroid: next.residentAndroid !== false,
       autoStartFusionOnLaunch: next.autoStartFusionOnLaunch === true,
       bridgeNotifications: next.bridgeNotifications !== false,
       wallResolutionKey: next.wallResolutionKey && next.wallResolutionKey.length > 0 ? next.wallResolutionKey : '960x540',

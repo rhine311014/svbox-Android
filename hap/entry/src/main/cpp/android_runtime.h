@@ -4,6 +4,7 @@
 #include "hybrid_jit_server.h"
 #include "ohos_bridge/gpu_bridge.h"
 #include "ohos_bridge/sched_qos.h"
+#include "su_broker.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -48,6 +49,10 @@ public:
                            const std::string& gmsMode = "",
                            const std::string& baseImageId = "",
                            bool useSharedApps = true);
+    // App-level root: installs the authorized `su` on the next Start().
+    void SetAppRoot(bool enabled) { enableAppRoot_.store(enabled); }
+    std::string SuCtl(const std::string& command) { return suBroker_.Control(command); }
+    int SuPendingCount() const { return suBroker_.PendingCount(); }
     static std::string ListRunningInstancesJson(const std::string& sandboxTempDir);
     static std::string SendInstanceCtrl(const std::string& sandboxTempDir,
                                         const std::string& instanceId,
@@ -102,6 +107,7 @@ public:
     bool RunGuestCmd(const std::string& shCmd, const std::string& outPath);
     std::string InstallApkSync(const std::string& guestApkPath);
     std::string InstallSharedPkgSync(const std::string& hostPkgDir);
+    std::string InstallBundle(const std::string& hostBundlePath);
     std::string GetGsfAndroidId(const std::string& filesDir, const std::string& dataSubdir) const;
     std::string ResetGmsPlayCacheSync();
     std::string ExportGsfIdentitySync(const std::string& filesDir,
@@ -216,6 +222,8 @@ private:
     std::atomic<int32_t> customDpi_{0};
     std::atomic<bool> enableAudio_{true};
     std::atomic<bool> enableRoot_{true};
+    std::atomic<bool> enableAppRoot_{false};
+    svbox_su::SuBroker suBroker_;
     std::atomic<bool> enableGms_{false};
     std::string gmsMode_ = "none";
     std::atomic<int32_t> adbPort_{5555};

@@ -15,6 +15,7 @@ import {
   getDeviceFormFactor,
   getHostCapability,
   getMaxConcurrentSlots,
+  isPcDevice,
   isFoldableExpanded,
   isSystemFreeformWindow,
   supportsFreeformAppWindow,
@@ -61,6 +62,8 @@ export struct GlobalSettingsSheet {
   @State private viewMode: string = 'card';
   @State private fusionDeviceId: string = 'inst_0';
   @State private autoStartFusionOnLaunch: boolean = false;
+  @State private residentAndroid: boolean = true;
+  private savedResidentAndroid: boolean = true;
   @State private bridgeNotifications: boolean = true;
   @State private wallResolutionKey: string = '960x540';
   @State private wallColumns: number = 0;
@@ -110,6 +113,8 @@ export struct GlobalSettingsSheet {
     this.viewMode = src.viewMode;
     this.fusionDeviceId = src.fusionDeviceId ?? '';
     this.autoStartFusionOnLaunch = src.autoStartFusionOnLaunch === true;
+    this.residentAndroid = src.residentAndroid !== false;
+    this.savedResidentAndroid = this.residentAndroid;
     this.bridgeNotifications = src.bridgeNotifications !== false;
     this.wallResolutionKey = src.wallResolutionKey && src.wallResolutionKey.length > 0 ? src.wallResolutionKey : '960x540';
     this.wallColumns = src.wallColumns ?? 0;
@@ -211,6 +216,7 @@ export struct GlobalSettingsSheet {
       this.normalizedBackupDir() !== this.savedBackupDir ||
       this.fusionDeviceId !== this.savedFusionDeviceId ||
       this.autoStartFusionOnLaunch !== this.savedAutoStartFusionOnLaunch ||
+      this.residentAndroid !== this.savedResidentAndroid ||
       this.bridgeNotifications !== this.savedBridgeNotifications ||
       this.wallResolutionKey !== this.savedWallResolutionKey ||
       this.wallColumns !== this.savedWallColumns ||
@@ -232,6 +238,7 @@ export struct GlobalSettingsSheet {
       this.normalizedBackupDir() !== def.backupDir ||
       this.fusionDeviceId !== def.fusionDeviceId ||
       this.autoStartFusionOnLaunch !== def.autoStartFusionOnLaunch ||
+      this.residentAndroid !== (def.residentAndroid !== false) ||
       this.bridgeNotifications !== def.bridgeNotifications ||
       this.wallResolutionKey !== def.wallResolutionKey ||
       this.wallColumns !== def.wallColumns ||
@@ -274,6 +281,7 @@ export struct GlobalSettingsSheet {
       this.windowArrangeMode = def.windowArrangeMode;
       this.backupDir = def.backupDir;
       this.autoStartFusionOnLaunch = def.autoStartFusionOnLaunch;
+      this.residentAndroid = def.residentAndroid !== false;
       this.bridgeNotifications = def.bridgeNotifications;
       this.wallResolutionKey = def.wallResolutionKey;
       this.wallColumns = def.wallColumns;
@@ -309,6 +317,7 @@ export struct GlobalSettingsSheet {
       viewMode: this.viewMode,
       fusionDeviceId: this.fusionDeviceId,
       autoStartFusionOnLaunch: this.autoStartFusionOnLaunch,
+      residentAndroid: this.residentAndroid,
       bridgeNotifications: this.bridgeNotifications,
       wallResolutionKey: this.wallResolutionKey,
       wallColumns: this.wallColumns,
@@ -331,6 +340,7 @@ export struct GlobalSettingsSheet {
       this.savedBackupDir = next.backupDir;
       this.savedFusionDeviceId = next.fusionDeviceId;
       this.savedAutoStartFusionOnLaunch = next.autoStartFusionOnLaunch;
+      this.savedResidentAndroid = this.residentAndroid;
       this.savedBridgeNotifications = next.bridgeNotifications;
       this.savedWallResolutionKey = next.wallResolutionKey;
       this.savedWallColumns = next.wallColumns;
@@ -570,7 +580,7 @@ export struct GlobalSettingsSheet {
           .border({ width: 0.6, color: $r('sys.color.comp_divider') })
           .alignItems(HorizontalAlign.Start)
 
-          // 1. Global Single Fusion Mode Binding Card (PC & Tablet only; Phone Mode is Traditional Emulator Standalone Window)
+          // 1. Global Single Fusion Mode Binding Card (on a phone each app opens full screen)
           Column({ space: Spacing.SM }) {
             Row({ space: Spacing.SM }) {
               Text(supportsFreeformAppWindow(this.hostCap)
@@ -671,10 +681,16 @@ export struct GlobalSettingsSheet {
 
             Row({ space: Spacing.MD }) {
               Column({ space: Spacing.XS }) {
-                Text(tr('启动应用时自动拉起融合模式', 'Auto-start Fusion Mode on App Launch', this.appLang))
+                Text(isPcDevice()
+                  ? tr('启动应用时自动拉起融合模式', 'Auto-start Fusion Mode on App Launch', this.appLang)
+                  : tr('安卓常驻后台（应用秒开）', 'Keep Android Ready in Background', this.appLang))
                   .fontSize(FontSize.BODY_MD)
                   .fontColor($r('sys.color.font_primary'))
-                Text(tr(
+                Text(!isPcDevice() ? tr(
+                  `打开 SVBox 时自动启动安卓，关闭应用后继续保持，会多占内存和电量。开机自启：${this.getSysAutoStartupText()}`,
+                  `Android starts with SVBox and stays ready after apps close; uses more memory and power. Start at boot: ${this.getSysAutoStartupText()}`,
+                  this.appLang
+                ) : tr(
                   `后台静默启动融合设备（不弹桌面）。系统开机自启：${this.getSysAutoStartupText()}`,
                   `Silently boot Fusion device in background. System auto-launch: ${this.getSysAutoStartupText()}`,
                   this.appLang
@@ -686,9 +702,15 @@ export struct GlobalSettingsSheet {
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1)
 
-              Toggle({ type: ToggleType.Switch, isOn: this.autoStartFusionOnLaunch })
+              Toggle({ type: ToggleType.Switch, isOn: isPcDevice() ? this.autoStartFusionOnLaunch : this.residentAndroid })
                 .selectedColor($r('sys.color.brand'))
-                .onChange((v: boolean) => { this.autoStartFusionOnLaunch = v; })
+                .onChange((v: boolean) => {
+                  if (isPcDevice()) {
+                    this.autoStartFusionOnLaunch = v;
+                  } else {
+                    this.residentAndroid = v;
+                  }
+                })
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)

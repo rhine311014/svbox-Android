@@ -111,6 +111,10 @@
           "floating"
         ],
         "orientation": "auto_rotation_unspecified",
+        "backgroundModes": [
+          "taskKeeping",
+          "audioPlayback"
+        ],
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true

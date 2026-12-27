@@ -46,6 +46,7 @@ import { BenchmarkSheet } from '../components/BenchmarkDialog';
 import { getSlotWindow, snapWindowToStageAspect, WindowSnapResult } from '../common/WindowHelper';
 import { daemonClient, DaemonRuntimeStatus, daemonXComponentId } from '../common/DaemonClient';
 import { DeviceInstance, instanceManager, normalizeExecutionMode } from '../model/InstanceModel';
+import { suAccess } from '../common/SuAccess';
 import { getAppLang, localizeRuntimeStatus, tr } from '../common/I18n';
 import { getAppBundleName, importMultipleFilesToDir, pickPhotosToDir } from '../common/UserDirHelper';
 
@@ -587,6 +588,8 @@ struct EmulatorWindowPage {
     }
   }
 
+  private pageVisible: boolean = false;
+
   aboutToAppear(): void {
     const filesDir: string = this.sandboxFilesDir.length > 0
       ? this.sandboxFilesDir : '/data/storage/el2/base/haps/entry/files';
@@ -640,6 +643,9 @@ struct EmulatorWindowPage {
     this.pollTimer = setInterval(() => {
       try {
         const cur: DaemonRuntimeStatus = daemonClient.getStatus(id, false);
+        if (this.pageVisible) {
+          suAccess.onStatus(id, cur.suPending, this.getUIContext());
+        }
         if (this.running !== cur.running) this.running = cur.running;
         if (this.paused !== cur.paused) this.paused = cur.paused;
         if (this.muted !== cur.muted) this.muted = cur.muted;
@@ -689,6 +695,14 @@ struct EmulatorWindowPage {
       } catch (_e) {
       }
     }, 250);
+  }
+
+  onPageShow(): void {
+    this.pageVisible = true;
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false;
   }
 
   aboutToDisappear(): void {

@@ -20,6 +20,8 @@ import {
   pasteHostClipboardToAndroid,
   pollSharedWmEvents,
   registerAppOrientationHandler,
+  clearVisibleWindowCrossAppHandler,
+  setVisibleWindowCrossAppHandler,
   registerSystemBarHandler,
   unregisterAppOrientationHandler,
   unregisterSystemBarHandler
@@ -38,7 +40,11 @@ import {
 } from '../components/KeymapOverlay';
 import { DeviceInstance, instanceManager } from '../model/InstanceModel';
 import { daemonClient, DaemonRuntimeStatus, daemonXComponentId } from '../common/DaemonClient';
-import { isPcDevice } from '../common/DeviceProfile';
+import { getDeviceFormFactor, isPcDevice, isPhoneStandaloneOnlyMode } from '../common/DeviceProfile';
+import { image } from '@kit.ImageKit';
+import { suAccess } from '../common/SuAccess';
+import { isResidentEnabled, parkWindow, unparkWindow } from '../common/ResidentAndroid';
+import { backgroundKeepAlive } from '../common/BackgroundKeepAlive';
 import { getAppLang, tr } from '../common/I18n';
 import {
   applyMissionIconAndQuickBar,
@@ -60,6 +66,15 @@ interface WmBasicReply {
   displayId?: number;
   rc?: number;
   error?: string;
+}
+
+interface WmTaskBrief {
+  packageName?: string;
+}
+
+interface WmTasksReply {
+  ok?: boolean;
+  tasks?: WmTaskBrief[];
 }
 
 @Entry({ useSharedStorage: true })
@@ -117,6 +132,23 @@ struct AppWindowPage {
   private lastAppliedOhosOri: number = -1;
 
   private bootPollTimer: number = -1;
+  private launchPollTimer: number = -1; // Quick checks until the app is launched
+  private parkedNow: boolean = false;    // The Android app has exited, the window waits in the background
+  private tickCount: number = 0;
+  @State private rotateMask: boolean = false;
+  // Background of the Android page: the rotation cover, and what shows beside the old picture.
+  @State private pageColor: ResourceColor = $r('sys.color.background_primary');
+  private pageColorKnown: boolean = false;
+  private pageColorBusy: boolean = false; // Stays true once sampling failed: do not try again
+  private readonly surfaceController: XComponentController = new XComponentController();
+  private rotateMaskTimer: number = -1;
+  private adaptiveScale: number = 1.0;
+  private emptyChecks: number = 0;
+  private exitCheckBusy: boolean = false;
+  private readonly crossAppHandler: (pkg: string, comp: string, label: string, taskId: number) => void =
+    (pkg: string, comp: string, label: string, taskId: number): void => {
+      this.openCrossAppInNewWindow(pkg, comp, label, taskId);
+    };
   private resizeDebounceTimer: number = -1;
   private lastAdaptiveResizeKickMs: number = 0;
   private compatSnapTimer: number = -1;
@@ -130,6 +162,7 @@ struct AppWindowPage {
   private lastAppliedW: number = 0;
   private lastAppliedH: number = 0;
   private displayCreated: boolean = false;
+  private displayStart: number = 0; // daemonClient.startCount() when the display was created
   private iconApplied: boolean = false;
   private lastSampledArgb: number = 0;
   private curAppMeta: AndroidAppItem | undefined = undefined;
@@ -187,14 +220,31 @@ struct AppWindowPage {
       physH = this.winPxH;
     }
 
-    // Uniform scale down only if longer side exceeds 2400px, keeping 1:1 aspect ratio
-    const maxSide: number = Math.max(physW, physH);
+    // Uniform scale down only if longer side exceeds 2400px, keeping 1:1 aspect ratio.
+    // Off PC the soft keyboard shrinks the stage but not the window: scale by the window,
+    // otherwise everything on screen changes size whenever the keyboard opens.
+    const maxSide: number = isPcDevice()
+      ? Math.max(physW, physH)
+      : Math.max(physW, physH, this.winPxW, this.winPxH);
     const scale: number = maxSide > 2400 ? (2400 / maxSide) : 1.0;
     let targetW: number = Math.max(320, Math.round(physW * scale));
     let targetH: number = Math.max(320, Math.round(physH * scale));
     targetW = targetW - (targetW % 2);
     targetH = targetH - (targetH % 2);
+    this.adaptiveScale = scale;
     return [targetW, targetH];
+  }
+
+  // On a phone, use the phone's own density so apps get their phone layout and normal text size.
+  private adaptiveDpi(w: number, h: number): number {
+    if (isPhoneStandaloneOnlyMode()) {
+      try {
+        const density: number = this.getUIContext().vp2px(1);
+        if (density > 0.5) return Math.round(160 * density * this.adaptiveScale);
+      } catch (_e) {
+      }
+    }
+    return computeAdaptiveDpi(w, h);
   }
 
   private loadPrefs(): void {
@@ -391,8 +441,16 @@ struct AppWindowPage {
         // SvboxStatusInsets and causes Android to report statusBarVisible=true again (600ms flicker loop).
         const effTopVp: number = this.safeTopVp > 0 ? this.safeTopVp : this.cachedSafeTopVp;
         const effBotVp: number = this.safeBottomVp > 0 ? this.safeBottomVp : this.cachedSafeBottomVp;
-        rawTopPx = Math.round(uiCtx.vp2px(effTopVp));
-        rawBotPx = Math.round(uiCtx.vp2px(effBotVp));
+        // A phone on its side has no status bar, so reserve no room for one. One pixel, not zero:
+        // zero removes the window that tells us whether the app hides its status bar.
+        const noHostBar: boolean = this.safeTopVp <= 0 && this.winPxW > this.winPxH &&
+          getDeviceFormFactor() === 'phone';
+        rawTopPx = noHostBar ? 1 : Math.round(uiCtx.vp2px(effTopVp));
+        // The open keyboard already covers the host's bottom indicator area.
+        // While the screen turns, window and stage briefly disagree; that is not a keyboard.
+        const keyboardOpen: boolean = Math.abs(uiCtx.vp2px(this.stageVpW) - this.winPxW) < 8 &&
+          this.winPxH - physH > 200;
+        rawBotPx = keyboardOpen ? 0 : Math.round(uiCtx.vp2px(effBotVp));
       }
     } catch (_e) {
       const effTopVp: number = this.safeTopVp > 0 ? this.safeTopVp : this.cachedSafeTopVp;
@@ -401,7 +459,7 @@ struct AppWindowPage {
       rawBotPx = isPcDevice() ? 0 : Math.round(effBotVp * 2);
     }
     const scaleY: number = (this.dispH > 0 && physH > 0) ? (this.dispH / physH) : 1.0;
-    const topPx: number = Math.max(0, Math.round(rawTopPx * scaleY));
+    const topPx: number = Math.max(rawTopPx > 0 ? 1 : 0, Math.round(rawTopPx * scaleY));
     const botPx: number = Math.max(0, Math.round(rawBotPx * scaleY));
     return [topPx, botPx];
   }
@@ -427,12 +485,41 @@ struct AppWindowPage {
     }
   }
 
+  private pageVisible: boolean = false;
+
   aboutToAppear(): void {
     this.loadPrefs();
     this.bindSlotHelpers();
 
     // Direct cold-launch from HarmonyOS desktop shortcut:
     // silently start the Fusion daemon while showing a clean native-style app splash screen.
+    this.startAndroidIfNeeded();
+    this.bootPollTimer = setInterval(() => {
+      this.tickStatus();
+    }, 350);
+    this.startLaunchPoll();
+    this.tickStatus();
+  }
+
+  private startLaunchPoll(): void {
+    if (this.launchPollTimer !== -1) return;
+    this.launchPollTimer = setInterval(() => {
+      if (this.displayCreated || this.launchError) {
+        this.stopLaunchPoll();
+      } else {
+        this.tickStatus();
+      }
+    }, 80);
+  }
+
+  private stopLaunchPoll(): void {
+    if (this.launchPollTimer !== -1) {
+      clearInterval(this.launchPollTimer);
+      this.launchPollTimer = -1;
+    }
+  }
+
+  private startAndroidIfNeeded(): void {
     if (!daemonClient.isRunning(this.instanceId)) {
       this.bannerText = '';
       const tempDir: string = this.sandboxTempDir.length > 0
@@ -448,7 +535,7 @@ struct AppWindowPage {
       if (targetInst) {
         daemonClient.startForInstance(targetInst, tempDir, this.svboxPath, this.androidDir, 'full')
           .then(() => {
-            if (this.displaySlot < 1 && this.androidPkg.length > 0) {
+            if (this.displaySlot < 1 && this.androidPkg.length > 0 && daemonClient.isRunning(this.instanceId)) {
               this.displaySlot = native.daemonAllocDisplaySlot(this.instanceId, this.androidPkg);
               this.bindSlotHelpers();
             }
@@ -463,14 +550,99 @@ struct AppWindowPage {
       this.displaySlot = native.daemonAllocDisplaySlot(this.instanceId, this.androidPkg);
       this.bindSlotHelpers();
     }
+  }
 
-    this.bootPollTimer = setInterval(() => {
-      this.tickStatus();
-    }, 350);
-    this.tickStatus();
+  onPageShow(): void {
+    this.pageVisible = true;
+    if (this.parkedNow) this.reopenParked();
+    setVisibleWindowCrossAppHandler(this.crossAppHandler);
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false;
+    clearVisibleWindowCrossAppHandler(this.crossAppHandler);
+  }
+
+  // The HarmonyOS back gesture belongs to the Android app; without a running app it closes the window.
+  onBackPress(): boolean {
+    if (!this.ready || this.launchError || this.displaySlot < 1) return false;
+    native.daemonWmRpcAsync(this.instanceId, `SEND_KEY ${this.displaySlot} 4`).catch(() => {});
+    return true;
+  }
+
+  // Close the window once Android has no app left in it. Splash and login flows may swap tasks,
+  // so two checks in a row must find it empty.
+  private async closeIfAppExited(): Promise<void> {
+    if (this.exitCheckBusy) return;
+    this.exitCheckBusy = true;
+    try {
+      const raw: string = await native.daemonWmRpcAsync(this.instanceId, `GET_TASKS ${this.displaySlot}`);
+      const rep: WmTasksReply = JSON.parse(raw) as WmTasksReply;
+      const empty: boolean = rep.ok === true && rep.tasks !== undefined &&
+        !rep.tasks.some((t: WmTaskBrief): boolean => (t.packageName ?? '').length > 0);
+      this.emptyChecks = empty ? this.emptyChecks + 1 : 0;
+      if (this.emptyChecks >= 2) {
+        const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        this.emptyChecks = 0;
+        if (this.pageVisible && isResidentEnabled(this.sandboxFilesDir) && parkWindow(this.winToken)) {
+          hilog.info(0x0000, TAG, 'Android app exited, window waits in background slot=%{public}d', this.displaySlot);
+          this.parkedNow = true;
+          this.splashOpacity = 1.0;
+          this.splashVisible = true;
+          ctx.moveAbilityToBackground().catch((e: Error) => {
+            hilog.warn(0x0000, TAG, 'moveAbilityToBackground failed: %{public}s', String(e));
+            ctx.terminateSelf().catch(() => {});
+          });
+          return;
+        }
+        hilog.info(0x0000, TAG, 'Android app exited, closing window slot=%{public}d', this.displaySlot);
+        ctx.terminateSelf().catch(() => {});
+      }
+    } catch (_e) {
+      this.emptyChecks = 0;
+    } finally {
+      this.exitCheckBusy = false;
+    }
+  }
+
+  // Opened again from its icon or from the recent tasks: same window and display, only the app starts.
+  private async reopenParked(): Promise<void> {
+    this.parkedNow = false;
+    unparkWindow(this.winToken);
+    if (!daemonClient.isRunning(this.instanceId) || this.displayStart !== daemonClient.startCount()) {
+      this.restartAfterAndroidStopped();
+      return;
+    }
+    this.ready = false;
+    if (await this.launchOrMoveIntoDisplay()) {
+      await this.revealApp();
+    }
+  }
+
+  // Android was stopped or killed while this window was kept: begin again as on a first launch.
+  private restartAfterAndroidStopped(): void {
+    hilog.warn(0x0000, TAG, 'Android is gone, restarting it for %{public}s', this.androidPkg);
+    this.parkedNow = false;
+    unparkWindow(this.winToken);
+    this.ready = false;
+    this.displayCreated = false;
+    this.displaySlot = -1;
+    this.moveTaskId = -1;
+    this.lastSentInsetTopPx = -1;
+    this.lastSentInsetBotPx = -1;
+    this.splashOpacity = 1.0;
+    this.splashVisible = true;
+    this.startAndroidIfNeeded();
+    this.startLaunchPoll();
   }
 
   aboutToDisappear(): void {
+    this.stopLaunchPoll();
+    if (this.rotateMaskTimer !== -1) {
+      clearTimeout(this.rotateMaskTimer);
+      this.rotateMaskTimer = -1;
+    }
+    clearVisibleWindowCrossAppHandler(this.crossAppHandler);
     if (this.bootPollTimer !== -1) {
       clearInterval(this.bootPollTimer);
       this.bootPollTimer = -1;
@@ -533,8 +705,27 @@ struct AppWindowPage {
   }
 
   private tickStatus(): void {
+    this.tickCount++;
+    if (!isPcDevice() && this.pageVisible && this.ready && !this.parkedNow && !this.launchError && this.tickCount % 2 === 0) {
+      this.closeIfAppExited();
+    }
+    // Kept current ahead of a turn: a color set during the turn is faded in by the system's animation.
+    if (!isPcDevice() && this.pageVisible && this.ready && !this.rotateMask && this.tickCount % 8 === 0) {
+      this.samplePageColor();
+    }
     try {
       const st: DaemonRuntimeStatus = daemonClient.getStatus(this.instanceId, false);
+      if ((!st.running || this.displayStart !== daemonClient.startCount()) && this.displayCreated && this.pageVisible && !isPcDevice() &&
+        isResidentEnabled(this.sandboxFilesDir)) {
+        this.restartAfterAndroidStopped();
+        return;
+      }
+      if (this.pageVisible) {
+        suAccess.onStatus(this.instanceId, st.suPending, this.getUIContext());
+        if (st.running) {
+          backgroundKeepAlive.syncKeepAlive(this.getUIContext().getHostContext() as common.UIAbilityContext, 1);
+        }
+      }
       if (st.running && this.displaySlot < 1 && this.androidPkg.length > 0) {
         this.displaySlot = native.daemonAllocDisplaySlot(this.instanceId, this.androidPkg);
         this.bindSlotHelpers();
@@ -787,12 +978,40 @@ struct AppWindowPage {
     return true;
   }
 
+  private async revealApp(): Promise<void> {
+    // Wait for real non-black app frames (post-LAUNCH_APP) before fading out the splash screen
+    try {
+      await native.daemonWmRpcAsync(this.instanceId, `WAIT_FRAME ${this.displaySlot} 2200`);
+    } catch (_wf) {
+    }
+    this.ready = true;
+    this.launchError = false;
+    this.bannerText = '';
+    try {
+      this.getUIContext().animateTo({
+        duration: 160,
+        curve: Curve.EaseOut,
+        onFinish: () => {
+          if (this.ready && !this.launchError) {
+            this.splashVisible = false;
+          }
+        }
+      }, () => {
+        this.splashOpacity = 0.0;
+      });
+    } catch (_an) {
+      this.splashOpacity = 0.0;
+      this.splashVisible = false;
+    }
+  }
+
   private async createAndLaunchDisplay(): Promise<void> {
     if (this.displayCreated || this.displaySlot < 1) return;
     this.displayCreated = true;
+    this.displayStart = daemonClient.startCount();
     this.launchError = false;
     const dpi: number = this.winMode === 'adaptive'
-      ? computeAdaptiveDpi(this.dispW, this.dispH)
+      ? this.adaptiveDpi(this.dispW, this.dispH)
       : computeDpiForSize(this.dispW, this.dispH);
     const appTitle: string = this.androidLabel.length > 0 ? this.androidLabel : this.androidPkg;
     this.bannerText = tr(`正在打开「${appTitle}」...`, `Opening "${appTitle}"...`, this.appLang);
@@ -823,14 +1042,7 @@ struct AppWindowPage {
       if (!launched) {
         return;
       }
-      // Wait for real non-black app frames (post-LAUNCH_APP) before fading out the splash screen
-      try {
-        await native.daemonWmRpcAsync(this.instanceId, `WAIT_FRAME ${this.displaySlot} 2200`);
-      } catch (_wf) {
-      }
-      this.ready = true;
-      this.launchError = false;
-      this.bannerText = '';
+      await this.revealApp();
       // If the host window was resized/maximized while CREATE_DISPLAY/WAIT_FRAME was in flight,
       // apply the latest adaptive target size immediately instead of leaving the initial size stuck.
       if (this.winMode === 'adaptive') {
@@ -838,22 +1050,6 @@ struct AppWindowPage {
         if (Math.abs(latestSz[0] - this.lastAppliedW) >= 4 || Math.abs(latestSz[1] - this.lastAppliedH) >= 4) {
           this.queueAdaptiveResize(latestSz[0], latestSz[1]);
         }
-      }
-      try {
-        this.getUIContext().animateTo({
-          duration: 160,
-          curve: Curve.EaseOut,
-          onFinish: () => {
-            if (this.ready && !this.launchError) {
-              this.splashVisible = false;
-            }
-          }
-        }, () => {
-          this.splashOpacity = 0.0;
-        });
-      } catch (_an) {
-        this.splashOpacity = 0.0;
-        this.splashVisible = false;
       }
     } catch (err) {
       this.displayCreated = false;
@@ -873,9 +1069,7 @@ struct AppWindowPage {
     try {
       const launched: boolean = await this.launchOrMoveIntoDisplay();
       if (launched) {
-        this.ready = true;
-        this.launchError = false;
-        this.bannerText = '';
+        await this.revealApp();
       }
     } catch (err) {
       hilog.error(0x0000, TAG, 'retryLaunch failed: %{public}s', String(err));
@@ -885,7 +1079,7 @@ struct AppWindowPage {
   }
 
   private onRelaunchSeq(): void {
-    if (!this.ready || this.displaySlot < 1) return;
+    if (this.parkedNow || !this.ready || this.displayStart !== daemonClient.startCount() || this.displaySlot < 1) return;
     if (this.moveTaskId > 0) {
       native.daemonWmRpcAsync(this.instanceId, `MOVE_TASK ${this.moveTaskId} ${this.displaySlot} ${this.androidPkg}`)
         .then((raw: string) => {
@@ -910,10 +1104,91 @@ struct AppWindowPage {
     }
   }
 
+  // HarmonyOS turns the window at once, Android redraws a little later. Until then the old picture
+  // would be stretched to the new shape, so cover it with a plain color.
+  private maskIfRotating(w: number, h: number): void {
+    if (isPcDevice() || !this.ready || this.launchError || this.winMode !== 'adaptive') return;
+    if (w === h || (w > h) === (this.dispW > this.dispH)) return;
+    if (!this.rotateMask) {
+      if (!this.pageColorKnown) this.pageColor = this.isDarkBar ? '#000000' : '#FFFFFF';
+      hilog.info(0x0000, TAG, 'rotate cover on slot=%{public}d color=%{public}s', this.displaySlot, String(this.pageColor));
+    }
+    this.rotateMask = true;
+    if (this.rotateMaskTimer !== -1) clearTimeout(this.rotateMaskTimer);
+    this.rotateMaskTimer = setTimeout(() => {
+      this.rotateMaskTimer = -1;
+      this.rotateMask = false;
+      hilog.info(0x0000, TAG, 'rotate cover timed out slot=%{public}d', this.displaySlot);
+    }, 1500);
+  }
+
+  // The most common color along the left edge of the picture still on screen, usually the page
+  // background. The top bar alone may be dark above a white page, or the other way round.
+  private async samplePageColor(): Promise<void> {
+    if (this.pageColorBusy) return;
+    this.pageColorBusy = true;
+    try {
+      const strip: image.PixelMap = await image.createPixelMapFromSurface(this.surfaceController.getXComponentSurfaceId(), {
+        x: 4, y: 0, size: { width: 8, height: Math.max(16, this.lastAppliedH) }
+      });
+      const px: Uint8Array = new Uint8Array(strip.getPixelBytesNumber());
+      const bgra: boolean = strip.getImageInfoSync().pixelFormat === image.PixelMapFormat.BGRA_8888;
+      strip.readPixelsToBufferSync(px.buffer as ArrayBuffer);
+      strip.release();
+      const counts: Map<number, number> = new Map<number, number>();
+      let best: number = -1;
+      let bestCount: number = 0;
+      for (let i: number = 0; i + 3 < px.length; i += 16) {
+        const rgb: number = bgra
+          ? (px[i + 2] << 16) | (px[i + 1] << 8) | px[i]
+          : (px[i] << 16) | (px[i + 1] << 8) | px[i + 2];
+        const n: number = (counts.get(rgb) ?? 0) + 1;
+        counts.set(rgb, n);
+        if (n > bestCount) {
+          bestCount = n;
+          best = rgb;
+        }
+      }
+      // During a turn the color must stay as it is, or the system's animation fades it.
+      if (best >= 0 && !this.rotateMask) {
+        this.pageColor = `#${best.toString(16).padStart(6, '0')}`;
+        this.pageColorKnown = true;
+      }
+      this.pageColorBusy = false;
+    } catch (e) {
+      hilog.warn(0x0000, TAG, 'samplePageColor: %{public}s', String(e));
+    }
+  }
+
+  // Window, stage and Android display report a turn one after the other.
+  private isShapeSettled(): boolean {
+    const wide: boolean = this.lastAppliedW > this.lastAppliedH;
+    return !this.resizeInFlight && (this.winPxW > this.winPxH) === wide && (this.stageVpW > this.stageVpH) === wide;
+  }
+
+  private async unmaskWhenDrawn(): Promise<void> {
+    // Before all sizes agree, WAIT_FRAME would only see frames of the old shape.
+    if (!this.rotateMask || !this.isShapeSettled()) return;
+    try {
+      await native.daemonWmRpcAsync(this.instanceId, `WAIT_FRAME ${this.displaySlot} 450`);
+    } catch (_e) {
+    }
+    // Turned again meanwhile: the next resize removes the cover.
+    if (!this.rotateMask || !this.isShapeSettled()) return;
+    if (this.rotateMaskTimer !== -1) {
+      clearTimeout(this.rotateMaskTimer);
+      this.rotateMaskTimer = -1;
+    }
+    this.rotateMask = false;
+    hilog.info(0x0000, TAG, 'rotate cover off slot=%{public}d', this.displaySlot);
+  }
+
   private onWindowSizeChanged(): void {
+    this.maskIfRotating(this.winPxW, this.winPxH);
     this.persistPref();
     if (this.winMode === 'adaptive') {
       this.scheduleAdaptiveResize();
+      this.syncHostInsetsToAndroid(false);
     } else {
       this.scheduleCompatAspectSnap();
       this.syncHostInsetsToAndroid(false);
@@ -988,6 +1263,7 @@ struct AppWindowPage {
   private queueAdaptiveResize(targetW: number, targetH: number): void {
     if (!this.ready || this.winMode !== 'adaptive' || this.displaySlot < 1) return;
     if (Math.abs(targetW - this.lastAppliedW) < 4 && Math.abs(targetH - this.lastAppliedH) < 4 && !this.resizeInFlight) {
+      this.unmaskWhenDrawn();
       return;
     }
     this.pendingResizeW = targetW;
@@ -1010,7 +1286,7 @@ struct AppWindowPage {
         if (Math.abs(w - this.lastAppliedW) < 4 && Math.abs(h - this.lastAppliedH) < 4) {
           continue;
         }
-        const dpi: number = computeAdaptiveDpi(w, h);
+        const dpi: number = this.adaptiveDpi(w, h);
         this.dispW = w;
         this.dispH = h;
         try {
@@ -1025,6 +1301,7 @@ struct AppWindowPage {
     } finally {
       this.resizeInFlight = false;
     }
+    this.unmaskWhenDrawn();
   }
 
   private async toggleOrientation(): Promise<void> {
@@ -1164,14 +1441,16 @@ struct AppWindowPage {
           XComponent({
             id: daemonXComponentId(this.instanceId, this.displaySlot),
             type: XComponentType.SURFACE,
-            libraryname: 'entry'
+            libraryname: 'entry',
+            controller: this.surfaceController
           })
             .focusable(true)
             .defaultFocus(true)
             .onKeyPreIme((ev: KeyEvent): boolean => this.ctrlVTracker.handleKeyEvent(ev, this.displaySlot, this.instanceId))
             .width(this.winMode === 'adaptive' ? '100%' : this.computeFitWidth())
             .height(this.winMode === 'adaptive' ? '100%' : this.computeFitHeight())
-            .backgroundColor($r('sys.color.background_primary'))
+            .renderFit(this.rotateMask ? RenderFit.RESIZE_CONTAIN : RenderFit.RESIZE_FILL)
+            .backgroundColor(this.pageColor)
         }
 
         // PC-only minimal floating Back + More overlay inside the top-left 38vp immersive decor band
@@ -1239,6 +1518,18 @@ struct AppWindowPage {
             viewH: this.getOverlayH(),
             onClose: () => { this.showMacroPanel = false; },
           })
+        }
+
+        if (this.rotateMask) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(this.pageColor)
+            .hitTestBehavior(HitTestMode.None)
+            .transition(TransitionEffect.asymmetric(
+              TransitionEffect.IDENTITY,
+              TransitionEffect.OPACITY.animation({ duration: 120 })
+            ))
         }
 
         if (this.splashVisible || !this.ready || this.launchError) {
@@ -1310,6 +1601,7 @@ struct AppWindowPage {
           const changed: boolean = Math.abs(w - this.stageVpW) >= 1 || Math.abs(h - this.stageVpH) >= 1;
           this.stageVpW = w;
           this.stageVpH = h;
+          this.maskIfRotating(w, h);
           if (!this.stageReady) {
             this.stageReady = true;
             if (this.winMode === 'adaptive') {

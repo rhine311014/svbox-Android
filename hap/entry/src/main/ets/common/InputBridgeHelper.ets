@@ -265,6 +265,18 @@ export class CtrlVKeyTracker {
   }
 }
 
+// The visible app window opens follow-up apps itself: the manager page may be in the background,
+// where HarmonyOS can refuse to start an ability.
+let gVisibleWindowCrossAppHandler: CrossAppLaunchHandler | undefined = undefined;
+
+export function setVisibleWindowCrossAppHandler(handler: CrossAppLaunchHandler): void {
+  gVisibleWindowCrossAppHandler = handler;
+}
+
+export function clearVisibleWindowCrossAppHandler(handler: CrossAppLaunchHandler): void {
+  if (gVisibleWindowCrossAppHandler === handler) gVisibleWindowCrossAppHandler = undefined;
+}
+
 export function registerCrossAppLaunchHandler(handler: CrossAppLaunchHandler | undefined): void {
   gCrossAppLaunchHandler = handler;
 }
@@ -321,7 +333,8 @@ export function pollSharedWmEvents(
         const comp: string = String(ev['component'] ?? ev['comp'] ?? '');
         const label: string = String(ev['label'] ?? pkg);
         const taskId: number = Number(ev['taskId'] ?? -1);
-        const handler: CrossAppLaunchHandler | undefined = gCrossAppLaunchHandler ?? fallbackCrossApp;
+        const handler: CrossAppLaunchHandler | undefined =
+          gVisibleWindowCrossAppHandler ?? gCrossAppLaunchHandler ?? fallbackCrossApp;
         if (pkg.length > 0 && handler) {
           handler(pkg, comp, label, taskId);
         }

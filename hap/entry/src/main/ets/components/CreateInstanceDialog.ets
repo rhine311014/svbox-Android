@@ -821,12 +821,14 @@ export struct CreateInstanceSheet {
                 .fontColor($r('sys.color.font_secondary'))
 
               Row({ space: Spacing.SM }) {
-                SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                SymbolGlyph(this.getStatusForItem('redroid14').installed
+                  ? $r('sys.symbol.checkmark_circle_fill')
+                  : $r('sys.symbol.info_circle_fill'))
                   .fontSize(IconSize.MD)
-                  .fontColor(['#19A957'])
+                  .fontColor([this.getStatusForItem('redroid14').installed ? '#19A957' : '#E8A026'])
                 Column({ space: 2 }) {
                   Row({ space: Spacing.XS }) {
-                    Text(tr('Android 14 内置系统', 'Built-in Android 14', this.appLang))
+                    Text(tr('Android 14 标准版', 'Android 14 Standard', this.appLang))
                       .fontSize(FontSize.BODY_MD)
                       .fontWeight(FontWeight.Medium)
                       .fontColor($r('sys.color.font_primary'))
@@ -836,16 +838,18 @@ export struct CreateInstanceSheet {
                       .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                       .borderRadius(Radius.BADGE)
                       .backgroundColor($r('sys.color.comp_background_tertiary'))
-                    Text(tr('已就绪', 'Ready', this.appLang))
+                    Text(this.getStatusForItem('redroid14').installed
+                      ? tr('已就绪', 'Ready', this.appLang)
+                      : tr('未安装', 'Not Installed', this.appLang))
                       .fontSize(FontSize.MICRO)
-                      .fontColor('#19A957')
+                      .fontColor(this.getStatusForItem('redroid14').installed ? '#19A957' : '#E8A026')
                       .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                       .borderRadius(Radius.BADGE)
-                      .backgroundColor('#1A19A957')
+                      .backgroundColor(this.getStatusForItem('redroid14').installed ? '#1A19A957' : '#1AE8A026')
                   }
                   Text(tr(
-                    '手机版已内置签名 64 位 Android 14 系统，无需额外下载固件（仅支持 64 位应用）',
-                    'Pre-signed 64-bit Android 14 core is built in — no firmware download needed (64-bit apps only)',
+                    '手机版固定使用 64 位 Android 14（仅支持 64 位应用），首次启动前请在「固件」中下载或导入',
+                    'Phone Mode uses 64-bit Android 14 (64-bit apps only). Download or import it under Firmware before first start',
                     this.appLang
                   ))
                     .fontSize(FontSize.MICRO)

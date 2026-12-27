@@ -2638,6 +2638,7 @@ napi_value DaemonStartAsyncNapi(napi_env env, napi_callback_info info) {
         ctx->cfg.gmsMode = GetObjStrProp(env, o, "gmsMode", "");
         ctx->cfg.baseImageId = GetObjStrProp(env, o, "baseImageId", "redroid14");
         ctx->cfg.useSharedApps = GetObjBoolProp(env, o, "useSharedApps", true);
+        ctx->cfg.enableAppRoot = GetObjBoolProp(env, o, "enableAppRoot", false);
         ctx->cfg.profile = GetObjStrProp(env, o, "profile", "balanced");
         ctx->cfg.customCpuset = GetObjStrProp(env, o, "customCpuset", "");
         ctx->cfg.memLimitMb = static_cast<uint32_t>(std::max<int32_t>(0, GetObjIntProp(env, o, "memLimitMb", 4096)));
@@ -2793,6 +2794,18 @@ napi_value DaemonPollWmEventsNapi(napi_env env, napi_callback_info info) {
     std::string ev = svbox_daemon::DaemonManager::Instance().PollWmEventsJson(id);
     napi_value out = nullptr;
     napi_create_string_utf8(env, ev.c_str(), NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
+napi_value DaemonSuCtlNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    std::string id = argc > 0 ? GetStringArg(env, args[0]) : "";
+    std::string cmd = argc > 1 ? GetStringArg(env, args[1]) : "";
+    std::string res = svbox_daemon::DaemonManager::Instance().SuCtl(id, cmd);
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, res.c_str(), NAPI_AUTO_LENGTH, &out);
     return out;
 }
 
@@ -3265,6 +3278,7 @@ napi_value Init(napi_env env, napi_value exports) {
         { "daemonGetStatus", nullptr, DaemonGetStatusNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "daemonListRunning", nullptr, DaemonListRunningNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "daemonWmRpcAsync", nullptr, DaemonWmRpcAsyncNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "daemonSuCtl", nullptr, DaemonSuCtlNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "daemonPollWmEvents", nullptr, DaemonPollWmEventsNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "daemonAllocDisplaySlot", nullptr, DaemonAllocDisplaySlotNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "daemonReleaseDisplaySlot", nullptr, DaemonReleaseDisplaySlotNapi, nullptr, nullptr, nullptr, napi_default, nullptr },

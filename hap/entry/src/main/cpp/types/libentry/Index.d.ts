@@ -253,6 +253,7 @@ export interface DaemonStartConfig {
   gmsMode: string;
   baseImageId: string;
   useSharedApps: boolean;
+  enableAppRoot?: boolean;
   profile: string;
   customCpuset: string;
   memLimitMb: number;
@@ -278,6 +279,7 @@ export const daemonIsRunning: (instanceId: string) => boolean;
 export const daemonGetStatus: (instanceId: string, syncTelemetry?: boolean) => string;
 export const daemonListRunning: () => string;
 export const daemonWmRpcAsync: (instanceId: string, cmd: string, timeoutMs?: number) => Promise<string>;
+export const daemonSuCtl: (instanceId: string, command: string) => string;
 export const daemonPollWmEvents: (instanceId: string) => string;
 export const daemonAllocDisplaySlot: (instanceId: string, pkg: string) => number;
 export const daemonReleaseDisplaySlot: (instanceId: string, slot: number) => void;

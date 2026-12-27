@@ -30,6 +30,7 @@ struct StartConfig {
     std::string gmsMode;
     std::string baseImageId;
     bool useSharedApps = true;
+    bool enableAppRoot = false;
 
     std::string profile = "balanced";
     std::string customCpuset;
@@ -93,6 +94,8 @@ public:
     int32_t AllocDisplaySlot(const std::string& instanceId, const std::string& pkg);
     void ReleaseDisplaySlot(const std::string& instanceId, int32_t slot);
     std::string WmRpc(const std::string& instanceId, const std::string& cmd, int32_t timeoutMs = 15000);
+    // App-level root authorization (see su/su_broker.h for the commands)
+    std::string SuCtl(const std::string& instanceId, const std::string& command);
     std::string PollWmEventsJson(const std::string& instanceId);
     std::string GetIconsDir(const std::string& instanceId);
     std::string GetImeStateJson(const std::string& instanceId);

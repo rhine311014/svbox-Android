@@ -4470,6 +4470,50 @@ def main() -> None:
         "VkDecoderGlobalState vkQueueWaitIdle hang stage",
     )
 
+    # Drawing stays on the phone's GPU; apps are only not told which one it is.
+    patch_file(
+        os.path.join(gfx, "host/gl/glestranslator/GLcommon/GLEScontext.cpp"),
+        "    if (!version) {\n"
+        "        version = \"N/A\";\n"
+        "    }\n",
+        "    if (!version) {\n"
+        "        version = \"N/A\";\n"
+        "    }\n"
+        "#ifdef __OHOS__\n"
+        "    baseVendor = \"SVBox\";\n"
+        "    baseRenderer = \"SVBox GPU\";\n"
+        "    baseVersion = \"SVBox\";\n"
+        "#endif\n",
+        "GLEScontext generic GPU name",
+    )
+    patch_file(
+        vkdg,
+        "        vk->vkGetPhysicalDeviceProperties(physicalDevice, pProperties);\n"
+        "\n"
+        "        if (pProperties->apiVersion > kMaxSafeVersion) {",
+        "        vk->vkGetPhysicalDeviceProperties(physicalDevice, pProperties);\n"
+        "#ifdef __OHOS__\n"
+        "        snprintf(pProperties->deviceName, sizeof(pProperties->deviceName), \"SVBox GPU\");\n"
+        "#endif\n"
+        "\n"
+        "        if (pProperties->apiVersion > kMaxSafeVersion) {",
+        "VkDecoderGlobalState generic GPU name",
+    )
+    patch_file(
+        vkdg,
+        "        if (pProperties->properties.apiVersion > kMaxSafeVersion) {",
+        "#ifdef __OHOS__\n"
+        "        snprintf(pProperties->properties.deviceName, sizeof(pProperties->properties.deviceName),\n"
+        "                 \"SVBox GPU\");\n"
+        "        if (auto* driver = vk_find_struct<VkPhysicalDeviceDriverProperties>(pProperties)) {\n"
+        "            snprintf(driver->driverName, sizeof(driver->driverName), \"SVBox\");\n"
+        "            snprintf(driver->driverInfo, sizeof(driver->driverInfo), \"SVBox\");\n"
+        "        }\n"
+        "#endif\n"
+        "        if (pProperties->properties.apiVersion > kMaxSafeVersion) {",
+        "VkDecoderGlobalState generic GPU name (properties2)",
+    )
+
 
 if __name__ == "__main__":
     main()

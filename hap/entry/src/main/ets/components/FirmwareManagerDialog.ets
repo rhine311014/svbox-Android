@@ -411,16 +411,14 @@ export struct FirmwareManagerSheet {
     Column() {
       Row() {
         Column({ space: 2 }) {
-          Text(this.isPhoneHspMode
-            ? tr('Google 服务扩展包管理', 'Google Services Add-ons', this.appLang)
-            : tr('系统固件与 Google 服务管理', 'Firmware & Google Services', this.appLang))
+          Text(tr('系统固件与 Google 服务管理', 'Firmware & Google Services', this.appLang))
             .fontSize(FontSize.TITLE_SM)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('sys.color.font_primary'))
           Text(this.isPhoneHspMode
             ? tr(
-                'Android 14 核心系统已内置签名就绪；此处可在线下载或本地导入 GMS / microG 扩展包',
-                'Android 14 core is built-in and pre-signed; download or locally import GMS / microG add-ons below',
+                '手机版已内置签名系统库，首次启动前仍需在此下载或导入 Android 14 固件（64 位）',
+                'Signed system libraries are built in; the 64-bit Android 14 firmware must still be downloaded or imported here before first start',
                 this.appLang
               )
             : tr(
@@ -475,61 +473,36 @@ export struct FirmwareManagerSheet {
             .transition(Motion.pillPopTransition())
           }
 
-          if (this.isPhoneHspMode) {
-            Row({ space: Spacing.SM }) {
-              SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-                .fontSize(IconSize.MD)
-                .fontColor(['#19A957'])
-              Column({ space: 2 }) {
-                Text(tr('Android 14 内置系统镜像 · 已就绪', 'Built-in Android 14 Core · Ready', this.appLang))
-                  .fontSize(FontSize.BODY_MD)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('sys.color.font_primary'))
-                Text(tr(
-                  '手机版已内置签名系统运行环境，无需额外下载系统固件；下方按需安装 Google 服务扩展包即可。',
-                  'Pre-signed Android 14 core is bundled with Phone Mode — no base firmware download needed. Install optional Google Services below.',
-                  this.appLang
-                ))
-                  .fontSize(FontSize.MICRO)
-                  .fontColor($r('sys.color.font_secondary'))
-                  .lineHeight(17)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-            }
-            .width('100%')
-            .padding(Spacing.MD)
-            .borderRadius(Radius.CARD)
-            .backgroundColor('#1219A957')
-            .border({ width: 0.6, color: '#3319A957' })
-          } else {
-            FirmwareCardItem({
-              itemId: 'redroid14',
-              title: tr('Android 14 标准版', 'Android 14 Standard', this.appLang),
-              desc: tr(
-                '默认设备推荐固件：轻量纯净 64 位，原生硬件图形加速，内存占用更低、启动更快。',
-                'Recommended default firmware: lightweight 64-bit with hardware graphics acceleration, lower RAM usage, and faster boot.',
-                this.appLang
-              ),
-              archTag: tr('64 位', '64-bit', this.appLang),
-              estLabel: tr('约 643 MB', '~643 MB', this.appLang),
-              installed: this.status64.installed,
-              installedMb: this.status64.installedMb,
-              canDeleteInstalled: this.status64.canDeleteInstalled,
-              refDeviceCount: this.countDevicesUsing('redroid14'),
-              isHighlighted: this.highlightItemId === 'redroid14',
-              isActive: this.activeId === 'redroid14',
-              anyBusy: this.activeId.length > 0,
-              progressPct: this.progressPct,
-              receivedMb: this.receivedMb,
-              totalMb: this.totalMb,
-              detailText: this.detailText,
-              onDownload: (): void => { this.handleDownload('redroid14'); },
-              onImportLocal: (): void => { this.handleImportLocal('redroid14'); },
-              onDelete: (): void => { this.handleDelete(this.status64); },
-              onCancel: (): void => { imageManager.cancelActiveDownload(); }
-            })
+          // Phone Mode bundles only the pre-signed ELFs (android14_core HSP); the runtime still needs
+          // the 64-bit image for framework, apps and config, so its card must stay reachable.
+          FirmwareCardItem({
+            itemId: 'redroid14',
+            title: tr('Android 14 标准版', 'Android 14 Standard', this.appLang),
+            desc: tr(
+              '默认设备推荐固件：轻量纯净 64 位，原生硬件图形加速，内存占用更低、启动更快。',
+              'Recommended default firmware: lightweight 64-bit with hardware graphics acceleration, lower RAM usage, and faster boot.',
+              this.appLang
+            ),
+            archTag: tr('64 位', '64-bit', this.appLang),
+            estLabel: tr('约 643 MB', '~643 MB', this.appLang),
+            installed: this.status64.installed,
+            installedMb: this.status64.installedMb,
+            canDeleteInstalled: this.status64.canDeleteInstalled,
+            refDeviceCount: this.countDevicesUsing('redroid14'),
+            isHighlighted: this.highlightItemId === 'redroid14',
+            isActive: this.activeId === 'redroid14',
+            anyBusy: this.activeId.length > 0,
+            progressPct: this.progressPct,
+            receivedMb: this.receivedMb,
+            totalMb: this.totalMb,
+            detailText: this.detailText,
+            onDownload: (): void => { this.handleDownload('redroid14'); },
+            onImportLocal: (): void => { this.handleImportLocal('redroid14'); },
+            onDelete: (): void => { this.handleDelete(this.status64); },
+            onCancel: (): void => { imageManager.cancelActiveDownload(); }
+          })
 
+          if (!this.isPhoneHspMode) {
             FirmwareCardItem({
               itemId: 'redroid14_3264',
               title: tr('Android 14 兼容版', 'Android 14 Compatible', this.appLang),

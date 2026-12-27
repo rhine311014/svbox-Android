@@ -85,6 +85,7 @@ constexpr uint32_t kCmdReleaseAllKeys = 31;
 constexpr uint32_t kCmdGetPid = 32;
 constexpr uint32_t kCmdTouchFrame = 33;
 constexpr uint32_t kCmdAxis = 34;
+constexpr uint32_t kCmdSuCtl = 35;
 
 constexpr uint32_t kFastMagic = 0x5356494Eu; // 'SVIN'
 constexpr uint16_t kFastTouchFrame = 1;
@@ -212,6 +213,7 @@ std::string BuildLocalStatusJson(const std::string& instanceId, bool syncTelemet
         << "\"executionTierDetail\":\"" << JsonEscape(rt.ExecutionTierDetail()) << "\","
         << "\"status\":\"" << JsonEscape(rt.StatusText()) << "\","
         << "\"cpuset\":\"" << JsonEscape(rt.ActiveCpuset()) << "\","
+        << "\"suPending\":" << rt.SuPendingCount() << ","
         << "\"muted\":" << (AudioBridge::Instance().IsMuted() ? "true" : "false") << ","
         << "\"activeProcs\":" << tel.activeProcs << ","
         << "\"containerRssMb\":" << tel.containerRssMb << ","
@@ -264,6 +266,7 @@ void WriteStartConfigToParcel(OHIPCParcel* p, const svbox_daemon::StartConfig& c
     OH_IPCParcel_WriteString(p, c.gmsMode.c_str());
     OH_IPCParcel_WriteString(p, c.baseImageId.c_str());
     OH_IPCParcel_WriteInt32(p, c.useSharedApps ? 1 : 0);
+    OH_IPCParcel_WriteInt32(p, c.enableAppRoot ? 1 : 0);
 
     OH_IPCParcel_WriteString(p, c.profile.c_str());
     OH_IPCParcel_WriteString(p, c.customCpuset.c_str());
@@ -310,6 +313,7 @@ svbox_daemon::StartConfig ReadStartConfigFromParcel(const OHIPCParcel* p) {
     c.gmsMode = SafeReadStr(p);
     c.baseImageId = SafeReadStr(p);
     c.useSharedApps = SafeReadInt(p, 1) != 0;
+    c.enableAppRoot = SafeReadInt(p, 0) != 0;
 
     c.profile = SafeReadStr(p);
     c.customCpuset = SafeReadStr(p);
@@ -338,6 +342,7 @@ std::string StartLocalRuntime(const svbox_daemon::StartConfig& c) {
         c.instanceId, c.dataSubdir, c.dpi, c.enableAudio, c.enableRoot,
         c.deviceBrand, c.deviceModel, c.adbPort, c.enableGms, c.gmsMode,
         c.baseImageId, c.useSharedApps);
+    rt.SetAppRoot(c.enableAppRoot);
     rt.SetResourceConfig(c.profile, c.customCpuset, c.memLimitMb, c.diskLimitGb, c.cpuCores);
     rt.SetGpuMode(c.gpuMode);
     rt.SetSyscallMode(c.syscallMode.empty() ? "adaptive" : c.syscallMode);
@@ -659,6 +664,11 @@ int OnDaemonRemoteRequest(uint32_t code, const OHIPCParcel* data, OHIPCParcel* r
         case kCmdPollWmEvents: {
             std::string ev = AndroidRuntime::Instance().PollWmEventsJson();
             if (reply) OH_IPCParcel_WriteString(reply, ev.c_str());
+            return 0;
+        }
+        case kCmdSuCtl: {
+            std::string resp = AndroidRuntime::Instance().SuCtl(SafeReadStr(data));
+            if (reply) OH_IPCParcel_WriteString(reply, resp.c_str());
             return 0;
         }
         case kCmdGetIconsDir: {
@@ -1594,6 +1604,20 @@ std::string DaemonManager::PollWmEventsJson(const std::string& instanceId) {
     OHIPCParcel* rep = OH_IPCParcel_Create();
     std::string out = "[]";
     if (SendSync(d, kCmdPollWmEvents, req, rep)) out = SafeReadStr(rep);
+    OH_IPCParcel_Destroy(req);
+    OH_IPCParcel_Destroy(rep);
+    return out;
+}
+
+std::string DaemonManager::SuCtl(const std::string& instanceId, const std::string& command) {
+    auto d = LookupDaemon(instanceId);
+    if (!d) return "{\"ok\":false,\"error\":\"not running\"}";
+    if (d->isLocal) return AndroidRuntime::Instance().SuCtl(command);
+    OHIPCParcel* req = OH_IPCParcel_Create();
+    OHIPCParcel* rep = OH_IPCParcel_Create();
+    OH_IPCParcel_WriteString(req, command.c_str());
+    std::string out = "{\"ok\":false,\"error\":\"ipc failed\"}";
+    if (SendSync(d, kCmdSuCtl, req, rep)) out = SafeReadStr(rep);
     OH_IPCParcel_Destroy(req);
     OH_IPCParcel_Destroy(rep);
     return out;
