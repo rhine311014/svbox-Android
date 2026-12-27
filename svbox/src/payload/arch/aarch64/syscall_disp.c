@@ -1,0 +1,201 @@
+/* SPDX-License-Identifier: MIT */
+#include <asm/unistd.h>
+#include <errno.h>
+#include <string.h>
+#include "syscall_nums.h"
+#include "dispatch.h"
+#include "integrity.h"
+#include "config.h"
+#include "vfs_bridge.h"
+#include "container_state.h"
+#include "union_view.h"
+#include "net_view.h"
+#include "net_stack.h"
+#include "fake_ids.h"
+#include "host_syscall.h"
+#include "fd_runtime.h"
+#include "hook_runtime.h"
+#include "platform.h"
+#include "vdev.h"
+
+static inline long dispatch_call(long n, long args[6])
+{
+    return g_payload_config.guard != GUARD_NONE
+        ? fd_runtime_dispatch(n, args)
+        : dispatch_syscall(n, args);
+}
+#define DISPATCH(n, args) dispatch_call(n, args)
+
+typedef struct {
+    unsigned long regs[30]; /* x0 - x29 */
+    unsigned long lr;       /* x30 */
+    unsigned long _pad;
+} pt_regs;
+
+long raw_syscall(long sys_no, long a1, long a2, long a3, long a4, long a5, long a6);
+
+/* Shared pre-dispatch hooks for userspace device/network/loop proxies. */
+static int pre_dispatch_device_hooks(long sys_no, long a[6], long *ret)
+{
+    /* Generic userspace character-device proxies (--vdev GUEST:SOCK[:TYPE]). */
+    if (vdev_enabled() && vdev_fd_call(sys_no, a, ret))
+        return 1;
+    /* Generic userspace virtual network & TUN stack (--net-sock PATH). */
+    if (net_stack_enabled() && net_stack_pre_syscall(sys_no, a, ret))
+        return 1;
+    /* R6: loop devices are the payload's (before the guarded ioctl policy). */
+    if (sys_no == __NR_ioctl && mounts_enabled() &&
+        vfs_loop_ioctl(a[0], (unsigned long)a[1], a[2], ret))
+        return 1;
+    return 0;
+}
+
+/* Shared post-processing for getdents64 (merged union view, hidden runtime
+ * FDs, container PID filtering, and recorded owner/mode fixups). */
+static long finish_getdents64(int fd, void *dirp, unsigned long count, long ret)
+{
+    if (union_enabled())
+        ret = union_getdents(fd, dirp, count, ret);
+    /* A batch holding only filtered FDs or non-container /proc PIDs is read
+     * again: zero means the end of the directory. */
+    while (ret > 0) {
+        ret = broker_hide_fds(fd, dirp, ret);
+        if (ret > 0)
+            ret = vfs_proc_filter_pids(fd, dirp, ret);
+        if (ret != 0)
+            break;
+        long again[6] = { (long)fd, (long)dirp, (long)count, 0, 0, 0 };
+        ret = DISPATCH(__NR_getdents64, again);
+    }
+    if (ret > 0)
+        owners_fix_getdents(fd, dirp, ret);
+    return ret;
+}
+
+long svbox_run_getdents64(int fd, void *dirp, unsigned long count)
+{
+    long args[6] = { (long)fd, (long)dirp, (long)count, 0, 0, 0 };
+    long ret = DISPATCH(__NR_getdents64, args);
+    return finish_getdents64(fd, dirp, count, ret);
+}
+
+long svbox_run_ioctl(int fd, unsigned long cmd, unsigned long arg)
+{
+    long a[6] = { (long)fd, (long)cmd, (long)arg, 0, 0, 0 };
+    long ret = 0;
+    if (pre_dispatch_device_hooks(__NR_ioctl, a, &ret))
+        return ret;
+    return DISPATCH(__NR_ioctl, a);
+}
+
+/* Runs on a payload stack (payload_stack.c), with regs (the saved general
+ * registers) on the guest's. */
+long syscall_dispatcher(long sys_no, pt_regs *regs)
+{
+    long *a = (long *)regs->regs;
+    /* A thread unmapping the stack it entered on (musl's __unmapself: munmap
+     * then exit, touching no stack): nothing can return to it, since the
+     * entry saved the registers there. Its only next step is exit. */
+    if (sys_no == __NR_munmap && (unsigned long)regs - (unsigned long)a[0] < (unsigned long)a[1]) {
+        long rc = raw_syscall(__NR_munmap, a[0], a[1], 0, 0, 0, 0);
+        if (!rc)
+            raw_syscall(__NR_exit, 0, 0, 0, 0, 0, 0);
+        return rc;
+    }
+    /* The backends may rewrite their copy; the saved registers stay. */
+    long args[6] = {a[0], a[1], a[2], a[3], a[4], a[5]};
+    long ret;
+
+    if (sys_no >= __NR_setxattrat && sys_no <= __NR_file_setattr)
+        return -ENOSYS; /* Untranslated newer path calls (syscall_nums.h). */
+    if (integrity_check(sys_no, a, &ret))
+        return ret;
+    /* Destructive madvise on a thread's own stack (e.g. reclaiming unused
+     * stack pages with a 1-page margin below guest SP) can overlap our active
+     * pt_regs and SIGSYS rt_sigframe (~5 KiB on AArch64), zeroing the return
+     * context. Preserve [page_down(regs), page_up(regs + 12 KiB)). */
+    if (sys_no == __NR_madvise &&
+        (a[2] == 4 /* MADV_DONTNEED */ || a[2] == 8 /* MADV_FREE */ ||
+         a[2] == 9 /* MADV_REMOVE */ || a[2] == 24 /* MADV_DONTNEED_LOCKED */) &&
+        a[1] > 0) {
+        uintptr_t lo = (uintptr_t)a[0];
+        uintptr_t hi = lo + (uintptr_t)a[1];
+        uintptr_t guard_lo = (uintptr_t)regs & ~(uintptr_t)4095;
+        uintptr_t guard_hi = ((uintptr_t)regs + 12288u + 4095u) & ~(uintptr_t)4095;
+        if (hi > lo && lo < guard_hi && hi > guard_lo) {
+            long rc = 0;
+            if (lo < guard_lo) {
+                long sub[6] = { (long)lo, (long)(guard_lo - lo), a[2], a[3], a[4], a[5] };
+                rc = DISPATCH(__NR_madvise, sub);
+            }
+            if (rc == 0 && hi > guard_hi) {
+                long sub[6] = { (long)guard_hi, (long)(hi - guard_hi), a[2], a[3], a[4], a[5] };
+                rc = DISPATCH(__NR_madvise, sub);
+            }
+            return rc;
+        }
+    }
+    int named = sys_no == __NR_accept || sys_no == __NR_accept4 ||
+        sys_no == __NR_getsockname || sys_no == __NR_getpeername;
+    unsigned capacity = named && a[1] && a[2] ? *(unsigned *)a[2] : 0;
+
+    if (pre_dispatch_device_hooks(sys_no, a, &ret))
+        return ret;
+
+    ret = DISPATCH(sys_no, args);
+    if (sys_no == __NR_munmap && ret == 0)
+        hook_on_munmap((uintptr_t)a[0], (size_t)a[1]);
+    if (sys_no == __NR_getdents64)
+        ret = finish_getdents64((int)a[0], (void *)a[1], (unsigned long)a[2], ret);
+    /* R6: an openat2 lookup may be the kernel's own (RESOLVE_BENEATH, or
+     * passed through): a layer image placeholder is filled all the same. */
+    if (sys_no == __NR_openat2 && ret >= 0 && union_enabled()) {
+        long fill = union_lazy_fd((int)ret);
+        if (fill < 0) {
+            long close_args[6] = {ret, 0, 0, 0, 0, 0};
+            DISPATCH(__NR_close, close_args);
+            ret = fill;
+        }
+    }
+    platform_fixup_memfd_stat(sys_no, a, &ret);
+    if (!ret) {
+        fake_ids_stat_owner(sys_no, a);
+        if (sys_no == __NR_getsockopt)
+            fake_ids_peercred(a);
+        owners_stat(sys_no, a); /* R5: recorded owners and modes */
+        union_lazy_stat(sys_no, a); /* R6: layer image placeholders */
+        platform_fixup_stat_dev(sys_no, a);
+    }
+    /* struct utsname: six 65-byte fields; sysname, nodename, release. */
+    if (!ret && sys_no == __NR_uname && a[0]) {
+        if (g_payload_config.kernel_sysname[0])
+            memcpy((char *)a[0], g_payload_config.kernel_sysname, 65);
+        if (g_payload_config.hostname[0])
+            memcpy((char *)a[0] + 65, g_payload_config.hostname, 65);
+        if (g_payload_config.kernel_release[0]) {
+            memcpy((char *)a[0] + 130, g_payload_config.kernel_release, 65);
+            /* The build string would still name the host's kernel. */
+            strcpy((char *)a[0] + 195, "#1 SMP PREEMPT");
+        }
+    }
+    if (ret >= 0 && capacity)
+        vfs_socket_name(sys_no, sys_no == __NR_accept || sys_no == __NR_accept4 ? ret : a[0],
+                        (void *)a[1], (unsigned *)a[2], capacity);
+    /* Container networks: ports of the container's addresses as the guest
+     * bound them (net_view.h). */
+    if (ret >= 0 && net_enabled()) {
+        if (named && a[1] && a[2])
+            net_reverse((void *)a[1], *(unsigned *)a[2] < capacity ? *(unsigned *)a[2] : capacity);
+        else if (sys_no == __NR_recvfrom && a[4] && a[5])
+            net_reverse((void *)a[4], *(unsigned *)a[5]);
+        else if (sys_no == __NR_recvmsg && a[1]) {
+            void *msg_name = *(void **)a[1];
+            int msg_length = *(int *)((char *)a[1] + 8);
+            if (msg_name && msg_length > 0)
+                net_reverse(msg_name, (unsigned)msg_length);
+        }
+    }
+    if (ret >= 0 && net_stack_enabled())
+        net_stack_post_syscall(sys_no, a, ret, capacity);
+    return ret;
+}
