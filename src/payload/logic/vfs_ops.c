@@ -1185,7 +1185,7 @@ long vfs_dispatch(Bridge *b, long number, long a[6], struct vfs_open_origin *ori
     }
     if (number == __NR_openat && !(a[2] & (O_ACCMODE | O_PATH | O_CREAT)) &&
         path[0] == '/' && (path[1] == 'p' || path[1] == 's')) {
-        if (g_payload_config.cpu_mask &&
+        if ((g_payload_config.cpu_mask || g_payload_config.kernel_release[0]) &&
             (!strcmp(path, "/proc/cpuinfo") ||
              !strcmp(path, "/sys/devices/system/cpu/online") ||
              !strcmp(path, "/sys/devices/system/cpu/present") ||
@@ -1194,7 +1194,7 @@ long vfs_dispatch(Bridge *b, long number, long a[6], struct vfs_open_origin *ori
             b->defer_final = false;
             long vfd = vfs_proc_cpuinfo(b, (int)a[2]);
             if (vfd >= 0) vfs_vfd_record((int)vfd, b->guest);
-            return vfd;
+            if (vfd != -ENOENT) return vfd;
         }
         if (g_payload_config.mem_limit_mb && !strcmp(path, "/proc/meminfo")) {
             strcpy(b->guest, path);
@@ -1264,7 +1264,7 @@ long vfs_dispatch(Bridge *b, long number, long a[6], struct vfs_open_origin *ori
             ret = vfs_proc_maps(b, (int)a[2]);
         if (ret == -ENOENT && (vdev_compat32_active() || g_payload_config.userspace_exec))
             ret = vfs_proc_stat(b, (int)a[2]);
-        if (ret == -ENOENT && g_payload_config.cpu_mask)
+        if (ret == -ENOENT)
             ret = vfs_proc_cpuinfo(b, (int)a[2]);
         if (ret == -ENOENT && g_payload_config.mem_limit_mb)
             ret = vfs_proc_meminfo(b, (int)a[2]);

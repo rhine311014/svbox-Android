@@ -957,8 +957,9 @@ static int resolve_once(Bridge *b, int dirfd, const char *path, bool follow)
         int u = union_prepare(b);
         if (u < 0) return u;
     }
-    /* Populate parent dentry cache when full resolution proved final basename is not a symlink
-     * (both b->guest and b->host end with "/" + base) and both requested & canonical parents are cacheable. */
+    /* Populate parent dentry cache only when the resolved guest path is the requested one, i.e. no
+     * symlink was followed. An equal basename alone proves nothing: Android's /system/lib64/libc.so
+     * links to /apex/com.android.runtime/lib64/bionic/libc.so, which would cache the wrong parent. */
     if (rc == 0 && can_cache_parent && b->union_layer < 0) {
         size_t total_glen = strlen(b->guest);
         size_t total_hlen = strlen(b->host);
@@ -969,10 +970,8 @@ static int resolve_once(Bridge *b, int dirfd, const char *path, bool follow)
             dentry_bytes_eq(b->host + total_hlen - blen, base, blen)) {
             size_t canon_plen = total_glen - blen - 1;
             if (canon_plen < PARENT_DENTRY_GMAX &&
-                parent_is_cacheable(b, path, plen) &&
-                (canon_plen == plen && dentry_bytes_eq(b->guest, path, plen)
-                     ? true
-                     : parent_is_cacheable(b, b->guest, canon_plen))) {
+                canon_plen == plen && dentry_bytes_eq(b->guest, path, plen) &&
+                parent_is_cacheable(b, path, plen)) {
                 parent_dentry_store(b, path, plen, b->guest, canon_plen, b->host, total_hlen - blen - 1);
             }
         }

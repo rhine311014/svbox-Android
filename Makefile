@@ -55,6 +55,7 @@ check: build
 	$(PYTHON) test/vfs/test_many_blocked.py
 	$(PYTHON) test/vfs/test_go.py
 	$(PYTHON) test/vfs/test_async_io.py
+	$(PYTHON) test/vfs/test_samename_link.py
 	$(PYTHON) test/vfs/test_auxv.py
 	$(PYTHON) test/vfs/test_resource_limits.py
 	$(PYTHON) test/vfs/test_jit.py

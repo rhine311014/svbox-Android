@@ -172,8 +172,11 @@ long syscall_dispatcher(long sys_no, pt_regs *regs)
             memcpy((char *)a[0], g_payload_config.kernel_sysname, 65);
         if (g_payload_config.hostname[0])
             memcpy((char *)a[0] + 65, g_payload_config.hostname, 65);
-        if (g_payload_config.kernel_release[0])
+        if (g_payload_config.kernel_release[0]) {
             memcpy((char *)a[0] + 130, g_payload_config.kernel_release, 65);
+            /* The build string would still name the host's kernel. */
+            strcpy((char *)a[0] + 195, "#1 SMP PREEMPT");
+        }
     }
     if (ret >= 0 && capacity)
         vfs_socket_name(sys_no, sys_no == __NR_accept || sys_no == __NR_accept4 ? ret : a[0],

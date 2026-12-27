@@ -892,11 +892,11 @@ static uint32_t popcount64(uint64_t x)
 long vfs_proc_cpuinfo(Bridge *b, int flags)
 {
     uint64_t mask = g_payload_config.cpu_mask;
-    if (!mask)
+    /* A replaced kernel identity also hides which chip the host has. */
+    bool hide_host = g_payload_config.kernel_release[0] != '\0';
+    if (!mask && (!hide_host || strcmp(b->guest, "/proc/cpuinfo") != 0))
         return -ENOENT;
     uint32_t ncpus = popcount64(mask);
-    if (!ncpus)
-        return -ENOENT;
 
     if (!strcmp(b->guest, "/sys/devices/system/cpu/online") ||
         !strcmp(b->guest, "/sys/devices/system/cpu/present") ||
@@ -940,6 +940,9 @@ long vfs_proc_cpuinfo(Bridge *b, int flags)
         raw_syscall(__NR_close, kfd, 0, 0, 0, 0, 0);
         size_t pos = 0;
         int in_first = 0;
+        if (!mask)
+            for (size_t i = 0; i + 9 <= total; i++)
+                if ((!i || b->proc_data[i - 1] == '\n') && !strncmp(b->proc_data + i, "processor", 9)) ncpus++;
         while (pos < total) {
             size_t nl = pos;
             while (nl < total && b->proc_data[nl] != '\n') nl++;
@@ -948,6 +951,8 @@ long vfs_proc_cpuinfo(Bridge *b, int flags)
                 if (in_first)
                     break;
                 in_first = 1;
+            } else if (in_first && hide_host && llen > 4 && !strncmp(b->proc_data + pos, "CPU ", 4)) {
+                /* Reported once below, as a generic core. */
             } else if (in_first) {
                 if (llen <= 1)
                     break;
@@ -957,6 +962,16 @@ long vfs_proc_cpuinfo(Bridge *b, int flags)
                 }
             }
             pos += llen;
+        }
+    }
+    if (!ncpus)
+        ncpus = 1;
+    if (hide_host && body_len) {
+        static const char generic[] = "CPU implementer\t: 0x41\nCPU architecture: 8\n"
+                                      "CPU variant\t: 0x1\nCPU part\t: 0xd05\nCPU revision\t: 0\n";
+        if (body_len + sizeof(generic) < sizeof(b->proc_candidate)) {
+            memcpy(b->proc_candidate + body_len, generic, sizeof(generic) - 1);
+            body_len += sizeof(generic) - 1;
         }
     }
     if (body_len == 0) {
@@ -1342,6 +1357,9 @@ long vfs_proc_fallback(Bridge *b, int flags)
 
     /* Explicit --proc-cmdline always takes precedence over host /proc/cmdline. */
     int skip_host = (kind == 5 && g_payload_config.proc_cmdline[0] != '\0');
+    /* With a replaced kernel identity, neither the host's connections nor its
+     * neighbours on the local network (net/tcp, udp, unix, arp) are shown. */
+    if (kind >= 8 && g_payload_config.kernel_release[0]) skip_host = 1;
     uint32_t kbit = 1u << (unsigned)kind;
     if (!skip_host && !(__atomic_load_n(&g_proc_denied_mask, __ATOMIC_ACQUIRE) & kbit)) {
         long hfd = raw_syscall(__NR_openat, AT_FDCWD, (long)b->host, flags, 0, 0, 0);
