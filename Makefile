@@ -1,4 +1,4 @@
-SVBOX_DIR ?= /storage/Users/currentUser/Workspace/svbox
+SVBOX_DIR ?= $(CURDIR)/svbox
 CC ?= clang
 CFLAGS ?= -O2 -Wall -Wextra
 

@@ -31,11 +31,11 @@ set(SVBOX_BUILTIN_DAEMONS
 set_source_files_properties(${SVBOX_BUILTIN_DAEMONS} PROPERTIES COMPILE_DEFINITIONS "SVBOX_DAEMON_LIB=1")
 
 set(SVBOX_NET_DAEMON_SRCS
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../svbox/tools/net/svbox_net.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../svbox/tools/net/tcp_stack.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../svbox/tools/net/svbox_net.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../svbox/tools/net/tcp_stack.c
 )
 set_source_files_properties(
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../svbox/tools/net/svbox_net.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../svbox/tools/net/svbox_net.c
     PROPERTIES COMPILE_DEFINITIONS "main=svbox_net_main"
 )
 
@@ -81,7 +81,7 @@ target_include_directories(svbox_hybrid_bridge PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/hybrid_runtime
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../arm64_jit_core/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../superblock_pack/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../svbox/src/payload/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../svbox/src/payload/include
 )
 target_compile_definitions(svbox_hybrid_bridge PRIVATE
     SVBOX_HYBRID_BRIDGE_FREESTANDING=1
@@ -137,8 +137,8 @@ endif()
 target_include_directories(entry PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../gpu/ohos_host
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../su
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../svbox/src/payload/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../svbox/tools/net
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../svbox/src/payload/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../svbox/tools/net
 )
 
 target_link_libraries(entry PUBLIC

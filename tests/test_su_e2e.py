@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-SVBOX = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else Path('../svbox/build/svbox').resolve()
+SVBOX = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else Path('svbox/build/svbox').resolve()
 APP = 10123
 MODE = os.environ.get('SU_MODE', 'map')
 assert MODE in ('map', 'trap')

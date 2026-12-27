@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run ../svbox/tools/build.py on Windows with the HarmonyOS SDK clang.
+"""Run svbox/tools/build.py on Windows with the HarmonyOS SDK clang.
 
 Usage: python scripts/build_svbox_windows.py --sdk <.../sdk/default/openharmony/native> --make <make.exe>
 Needs a POSIX sh.exe on PATH (Git for Windows). svbox itself stays unmodified:
@@ -18,7 +18,7 @@ ap.add_argument("--make", required=True, type=Path)
 args = ap.parse_args()
 
 TARGET = ["--target=aarch64-linux-ohos", "-mno-outline-atomics"]
-tools = Path(__file__).resolve().parents[2] / "svbox" / "tools"
+tools = Path(__file__).resolve().parents[1] / "svbox" / "tools"
 llvm_bin = args.sdk / "llvm" / "bin"
 for need in (tools / "build.py", llvm_bin / "clang.exe", args.make):
     if not need.exists():

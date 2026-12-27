@@ -19,7 +19,7 @@ ap.add_argument("--sdk", required=True, type=Path)
 args = ap.parse_args()
 
 REPO = Path(__file__).resolve().parents[1]
-SVBOX_BUILD = REPO.parent / "svbox" / "build"
+SVBOX_BUILD = REPO / "svbox" / "build"
 LIBS = REPO / "hap/entry/libs/arm64-v8a"
 TARGET = ["--target=aarch64-linux-ohos", "-mno-outline-atomics"]
 llvm_bin = args.sdk / "llvm" / "bin"
