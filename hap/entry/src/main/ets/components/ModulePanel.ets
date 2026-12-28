@@ -22,6 +22,7 @@ interface ModuleList {
   master: boolean;
   safe: boolean;
   autoSafe: boolean;
+  zygisk: boolean;
   modules: ModuleInfo[];
 }
 
@@ -97,6 +98,7 @@ export struct ModulePanel {
   @State private master: boolean = false;
   @State private safe: boolean = false;
   @State private autoSafe: boolean = false;
+  @State private zygisk: boolean = false;
   @State private modules: ModuleInfo[] = [];
   @State private busy: boolean = false;
   @State private changed: boolean = false;
@@ -206,6 +208,7 @@ export struct ModulePanel {
       this.master = st.master;
       this.safe = st.safe;
       this.autoSafe = st.autoSafe;
+      this.zygisk = st.zygisk;
       this.modules = st.modules;
     } catch (_e) {
     }
@@ -349,7 +352,7 @@ export struct ModulePanel {
     Column({ space: Spacing.SM }) {
       ModuleSwitchRow({
         title: tr('启用模块', 'Enable Modules', this.appLang),
-        desc: tr('支持替换系统文件、系统属性和开机脚本的模块；不支持 Zygisk / LSPosed', 'File, property and boot script modules. No Zygisk / LSPosed', this.appLang),
+        desc: tr('支持系统文件、系统属性和开机脚本。模块开关与应用 ROOT 授权相互独立', 'File, property and boot script modules. App root permissions are separate.', this.appLang),
         on: this.master,
         onSwitch: (v: boolean): void => { this.run('master', v ? 'on' : 'off'); }
       })
@@ -362,6 +365,14 @@ export struct ModulePanel {
             : tr('打开后下次开机不加载任何模块', 'No module is loaded on the next boot', this.appLang),
           on: this.safe,
           onSwitch: (v: boolean): void => { this.run('safe', v ? 'on' : 'off'); }
+        })
+
+        ModuleSwitchRow({
+          title: tr('Zygisk 兼容层（实验性）', 'Zygisk compatibility (experimental)', this.appLang),
+          desc: tr('当前版本仅保存设置，尚不能加载 Zygisk 或 LSPosed。关闭模块或进入安全模式时忽略此设置',
+            'This build saves the preference only. Zygisk and LSPosed cannot load yet. Ignored in safe mode or when modules are off.', this.appLang),
+          on: this.zygisk,
+          onSwitch: (v: boolean): void => { this.run('zygisk', v ? 'on' : 'off'); }
         })
 
         ForEach(this.modules, (m: ModuleInfo) => {

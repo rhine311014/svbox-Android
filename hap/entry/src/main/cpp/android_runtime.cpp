@@ -4,6 +4,7 @@
  * graphics HALs, SurfaceFlinger, and either BootAnimation demo or full
  * Android 14 (Zygote64 -> system_server) using svbox. */
 #include "android_runtime.h"
+#include "zygote_command.h"
 #include "exec_tier_probe.h"
 #include "shared_app_pool.h"
 #include "../../../../../modules/module_store.h"
@@ -5164,6 +5165,7 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
         }
         OH_LOG_INFO(LOG_APP, "%{public}s", s.c_str());
     };
+    for (const auto& line : moduleLog) logLine(line);
     const bool useSignedHsp = svbox_phone::ShouldUseSignedHspNative();
     const auto tierInfo = svbox_phone::DetectExecutionTier();
     // Prepare strict/hybrid exec_deny.log and optional Host HybridJitServer (FORT OH_JSVM)
@@ -6433,32 +6435,14 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
         // while zygote64 and all forked Android apps run with --no-inline-patch (pure seccomp,
         // zero code-segment patching of libc/libhwui/libskia/app .so) so apps like Bilibili
         // never render blank/incomplete UI or trip integrity checks.
-        std::vector<std::string> zygCmd;
-        if (syscallModeSnap == "adaptive") {
-            zygCmd.push_back("--no-inline-patch");
+        if (modulePlan.zygiskRequested) {
+            logLine("Zygisk: unavailable (guest loader not built in), using stock zygote");
         }
-        zygCmd.insert(zygCmd.end(), {
-            "-e", "ANDROID_SOCKET_zygote=" + std::to_string(zfd),
-            "-e", "ANDROID_SOCKET_usap_pool_primary=" + std::to_string(ufd),
-            "system/bin/app_process64",
-            "-Xzygote", "/system/bin",
-            "--zygote", "--start-system-server", "--socket-name=zygote"
-        });
+        const auto zygCmd = svbox::StockZygote64(zfd, ufd, syscallModeSnap == "adaptive");
         pid_t zygPid = runSvbox("zygote64", zygCmd, true, { zfd, ufd });
         zygotePid_.store(zygPid);
         if (has32Bit_ && z32fd >= 0 && u32fd >= 0) {
-            std::vector<std::string> zyg32Cmd;
-            // Let svbox choose inline-patching automatically: qemu-arm stays
-            // inline-patched for fast syscall dispatch, while compat32
-            // translators (which rely on exact svc PCs for signal restart
-            // tables) automatically opt into seccomp-backstop in Layer 1.
-            zyg32Cmd.insert(zyg32Cmd.end(), {
-                "-e", "ANDROID_SOCKET_zygote_secondary=" + std::to_string(z32fd),
-                "-e", "ANDROID_SOCKET_usap_pool_secondary=" + std::to_string(u32fd),
-                "system/bin/app_process32",
-                "-Xzygote", "/system/bin",
-                "--zygote", "--socket-name=zygote_secondary", "--enable-lazy-preload"
-            });
+            const auto zyg32Cmd = svbox::StockZygote32(z32fd, u32fd);
             pid_t zyg32Pid = runSvbox("zygote32", zyg32Cmd, true, { z32fd, u32fd });
             zygote32Pid_.store(zyg32Pid);
             logLine("Spawned zygote32 (pid=" + std::to_string(zyg32Pid) + ") via " +
@@ -6569,20 +6553,7 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
                         zygRetries++;
                         if (!SleepCancelableMs(400)) return true;
                         std::vector<std::string> retryArgv = BaseSvboxArgs();
-                        bool hasDoubleDash = false;
-                        for (const auto& tok : zygCmd) {
-                            if (tok == "--") { hasDoubleDash = true; break; }
-                        }
-                        if (!hasDoubleDash) {
-                            for (const auto& tok : zygCmd) {
-                                if (tok == "system/bin/app_process64") {
-                                    retryArgv.push_back("--");
-                                }
-                                retryArgv.push_back(tok);
-                            }
-                        } else {
-                            retryArgv.insert(retryArgv.end(), zygCmd.begin(), zygCmd.end());
-                        }
+                        retryArgv.insert(retryArgv.end(), zygCmd.begin(), zygCmd.end());
                         // CRITICAL: nullStdio=true ("") so Zygote's ForkCommon FD whitelist
                         // only sees /dev/null on fds 0/1/2 (an open log file triggers ZygoteFailure).
                         pid_t nextZyg = Spawn(retryArgv, true, "", { zfd, ufd });

@@ -275,6 +275,8 @@ adb shell "/system/xbin/su 10123 -c '/system/xbin/su -c id'"
 - [ ] **10.7** 设备运行时安装带 `customize.sh` 的模块：点“安装并运行脚本”后能看到输出，完成后模块自动启用；重启后脚本生成的文件生效
 - [ ] **10.8** 脚本里调用 `abort`：显示失败，模块保持停用，可以再次运行
 - [ ] **10.9** 设备停止时安装这种模块：只安装文件；点“运行脚本”提示先启动设备
+- [ ] **10.10** 打开“启用模块”，确认 Zygisk 默认关闭。保持应用 ROOT 关闭，打开 Zygisk 后重启。检查 `boot.log` 有 `Zygisk: unavailable`，桌面和应用能启动，应用 ROOT 仍关闭
+- [ ] **10.11** 分别验证关闭 Zygisk、关闭模块、开启安全模式三种情况。重启后 `boot.log` 不应出现 Zygisk 加载请求或就绪提示
 
 ## 11. 结果
 
@@ -295,6 +297,6 @@ adb shell "/system/xbin/su 10123 -c '/system/xbin/su -c id'"
 ## 已知限制（不算测试失败）
 
 - 应用不用 `su` 也能读到 root 的私有文件：svbox 打开文件时不检查权限，拒绝授权挡不住这种读取
-- 模块只支持一部分（见 [MODULES.md](MODULES.md)），不支持 KernelSU、Zygisk 和 LSPosed
+- 模块只支持一部分（见 [MODULES.md](MODULES.md)），Zygisk 开关仅保存偏好，无法加载 Zygisk 模块或激活 LSPosed。未提供 KernelSU
 - 已获得 ROOT 的应用可以冒用“ROOT 管理”的身份修改已保存的授权（它本来就是 root），但不能批准新的请求，也不能安装模块
 - 只影响 SVBox 里的 Android，不会 ROOT 鸿蒙系统

@@ -11,6 +11,7 @@ int main(int argc, char** argv) {
         const auto log = [](const std::string& s) { std::cout << "log " << s << "\n"; };
         const auto plan = svbox_mod::PrepareBoot(base);
         std::cout << "note " << plan.note << "\n";
+        if (plan.zygiskRequested) std::cout << "zygisk requested\n";
         std::set<std::string> managed;
         for (int i = 4; i < argc; ++i) managed.insert(argv[i]);
         std::cout << svbox_mod::Props(plan, managed, log);

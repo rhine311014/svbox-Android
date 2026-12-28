@@ -477,7 +477,7 @@ exit 0
 std::string Repo(const std::string& dataBase) { return dataBase + "/modules"; }
 
 struct State {
-    bool master = false, safe = false;
+    bool master = false, safe = false, zygisk = false;
     std::map<std::string, bool> modules; // id -> enabled, in the order they apply
 };
 
@@ -494,6 +494,7 @@ State Load(const std::string& dataBase) {
         std::getline(f, b, '\t');
         if (kind == "master") s.master = a == "1";
         else if (kind == "safe") s.safe = a == "1";
+        else if (kind == "zygisk") s.zygisk = a == "1";
         else if (kind == "mod" && ValidId(a) && IsFile(Repo(dataBase) + "/" + a + "/module.prop")) s.modules[a] = b == "1";
     }
     return s;
@@ -501,6 +502,7 @@ State Load(const std::string& dataBase) {
 
 bool Save(const std::string& dataBase, const State& s) {
     std::string o = std::string(kStateHeader) + "\nmaster\t" + (s.master ? "1" : "0") + "\nsafe\t" + (s.safe ? "1" : "0") + "\n";
+    o += std::string("zygisk\t") + (s.zygisk ? "1\n" : "0\n");
     for (const auto& m : s.modules) o += "mod\t" + m.first + "\t" + (m.second ? "1" : "0") + "\n";
     return MakeDirs(Repo(dataBase)) && WriteText(Repo(dataBase) + "/state.tsv", o);
 }
@@ -516,7 +518,8 @@ std::string ListJson(const std::string& dataBase) {
     const State s = Load(dataBase);
     const bool autoSafe = FailedBoots(dataBase) >= kMaxFailedBoots;
     std::string o = std::string("{\"ok\":true,\"master\":") + (s.master ? "true" : "false") + ",\"safe\":" +
-                    (s.safe || autoSafe ? "true" : "false") + ",\"autoSafe\":" + (autoSafe ? "true" : "false") + ",\"modules\":[";
+                    (s.safe || autoSafe ? "true" : "false") + ",\"autoSafe\":" + (autoSafe ? "true" : "false") +
+                    ",\"zygisk\":" + (s.zygisk ? "true" : "false") + ",\"modules\":[";
     bool first = true;
     for (const auto& m : s.modules) {
         const std::string dir = Repo(dataBase) + "/" + m.first;
@@ -628,8 +631,10 @@ std::string Control(const std::string& dataBase, const std::string& verb, const 
         if (it == s.modules.end()) return ErrorJson("no such module");
         if (verb == "remove") s.modules.erase(it);
         else it->second = verb == "enable";
-    } else if ((verb == "master" || verb == "safe") && (arg == "on" || arg == "off")) {
-        (verb == "master" ? s.master : s.safe) = arg == "on";
+    } else if ((verb == "master" || verb == "safe" || verb == "zygisk") && (arg == "on" || arg == "off")) {
+        if (verb == "master") s.master = arg == "on";
+        else if (verb == "zygisk") s.zygisk = arg == "on";
+        else s.safe = arg == "on";
         if (verb == "safe" && arg == "off") unlink(GuardPath(dataBase).c_str());
     } else {
         return ErrorJson("unknown command");
@@ -727,6 +732,7 @@ BootPlan PrepareBoot(const std::string& dataBase) {
         plan.note = "off (cannot write boot counter)";
         return plan;
     }
+    plan.zygiskRequested = s.zygisk;
     plan.note = std::to_string(plan.modules.size()) + " enabled";
     return plan;
 }

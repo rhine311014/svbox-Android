@@ -85,6 +85,41 @@ class ModuleTest(unittest.TestCase):
         self.assertFalse((self.base / 'modules/demo').exists())
         self.assertEqual(self.ctl('list')['modules'], [])
 
+    def test_zygisk_preference_and_boot_gates(self):
+        self.assertFalse(self.ctl('list')['zygisk'])
+        repo = self.base / 'modules'
+        repo.mkdir()
+        (repo / 'state.tsv').write_text('svbox-modules-v1\nmaster\t1\nsafe\t0\n')
+        self.assertFalse(self.ctl('list')['zygisk'])
+        self.assertNotIn('zygisk requested', self.boot())
+        self.assertFalse(self.ctl('zygisk', 'yes')['ok'])
+        self.assertTrue(self.ctl('zygisk', 'on')['ok'])
+        self.assertIn('zygisk requested', self.boot())
+        self.assertFalse((repo / 'failed_boots').exists())  # No loader or active modules.
+        for verb, blocked, allowed in [('master', 'off', 'on'), ('safe', 'on', 'off')]:
+            self.ctl(verb, blocked)
+            self.assertTrue(self.ctl('list')['zygisk'])
+            self.assertNotIn('zygisk requested', self.boot())
+            self.ctl(verb, allowed)
+            self.assertIn('zygisk requested', self.boot())
+        self.ctl('zygisk', 'off')
+        self.assertNotIn('zygisk requested', self.boot())
+        self.assertTrue(self.ctl('list')['master'])
+
+    def test_zygisk_respects_boot_guard(self):
+        self.install([('system/etc/f', 'x')])
+        self.ctl('master', 'on')
+        self.ctl('zygisk', 'on')
+        for _ in range(2):
+            self.assertIn('zygisk requested', self.boot())
+        self.assertNotIn('zygisk requested', self.boot())
+        self.assertTrue(self.ctl('list')['autoSafe'])
+        self.ctl('safe', 'off')
+        (self.base / 'modules/failed_boots.tmp').mkdir()
+        out = self.boot()
+        self.assertIn('cannot write boot counter', out)
+        self.assertNotIn('zygisk requested', out)
+
     def test_bad_packages_are_refused_and_leave_nothing(self):
         link = zipfile.ZipInfo('system/etc/l')
         link.create_system = 3
