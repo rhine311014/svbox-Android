@@ -3,8 +3,8 @@
  *
  * Reads the common subset of the Magisk module layout: module.prop, system/,
  * system.prop, post-fs-data.sh, service.sh and boot-completed.sh. zygisk/,
- * sepolicy.rule and customize.sh are never used; modules with them, or with
- * native code, start disabled.
+ * sepolicy.rule are never used; modules with them, or with native code, start
+ * disabled, and so do modules whose customize.sh has not run yet.
  *
  * <dataBase>/modules/ holds the unpacked modules and all state. It is outside
  * every guest mount, so guest root cannot change it. Everything is off until
@@ -37,6 +37,16 @@ struct BootPlan {
     std::vector<Module> modules; // enabled ones in the order they apply; empty when inactive
     std::string note;            // for boot.log
 };
+
+// customize.sh runs once, after the user agreed, in a guest process of its own
+// that alone sees <dataBase>/modules/.run at kInstallGuestDir:
+//   PrepareScript() -> run "sh kInstallGuestDir/run.sh" -> FinishScript().
+// FinishScript() treats that directory as hostile (no links, checked names and
+// sizes) and replaces the module only when `ok`. Both return "" or an error.
+constexpr const char* kInstallGuestDir = "/svbox_install";
+std::string ScriptHostDir(const std::string& dataBase);
+std::string PrepareScript(const std::string& dataBase, const std::string& id);
+std::string FinishScript(const std::string& dataBase, const std::string& id, bool ok);
 
 // Call once per boot. Two boots in a row without BootCompleted() put modules
 // into safe mode until the user clears it.

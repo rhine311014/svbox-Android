@@ -43,11 +43,54 @@ interface ModuleResult {
   error?: string;
 }
 
+interface ScriptStatus {
+  ok: boolean;
+  running: boolean;
+  done: boolean;
+  success: boolean;
+  id: string;
+  error: string;
+  log: string;
+}
+
+/** A component, not a @Builder: the switch has to follow values that load later. */
+@Component
+struct ModuleSwitchRow {
+  @Prop title: string = '';
+  @Prop desc: string = '';
+  @Prop on: boolean = false;
+  onSwitch: (v: boolean) => void = (_v: boolean): void => {};
+
+  build() {
+    Row({ space: Spacing.SM }) {
+      Column({ space: 2 }) {
+        Text(this.title)
+          .fontSize(FontSize.BODY_MD)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_primary'))
+        Text(this.desc)
+          .fontSize(FontSize.MICRO)
+          .fontColor($r('sys.color.font_tertiary'))
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      Toggle({ type: ToggleType.Switch, isOn: this.on })
+        .selectedColor($r('sys.color.brand'))
+        .onChange((v: boolean) => {
+          if (v !== this.on) this.onSwitch(v);
+        })
+    }
+    .width('100%')
+  }
+}
+
 /** File, script and property modules of one device. Changes apply after a restart. */
 @Component
 export struct ModulePanel {
   filesDir: string = '';
   dataSubdir: string = '';
+  instanceId: string = '';
   onToast: (msg: string) => void = (): void => {};
 
   @StorageProp('appLang') appLang: string = getAppLang();
@@ -57,9 +100,99 @@ export struct ModulePanel {
   @State private modules: ModuleInfo[] = [];
   @State private busy: boolean = false;
   @State private changed: boolean = false;
+  @State private scriptTitle: string = '';
+  @State private scriptLog: string = '';
+  private timer: number = -1;
 
   aboutToAppear(): void {
     this.reload();
+    // The settings may be reopened while a script is still running.
+    const st: ScriptStatus | undefined = this.scriptStatus();
+    if (st && st.running) {
+      this.busy = true;
+      this.watchScript();
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.stopWatching();
+  }
+
+  private scriptStatus(): ScriptStatus | undefined {
+    try {
+      const st: ScriptStatus = JSON.parse(native.daemonSuCtl(this.instanceId, 'modscript status')) as ScriptStatus;
+      return st.ok ? st : undefined;
+    } catch (_e) {
+      return undefined;
+    }
+  }
+
+  private stopWatching(): void {
+    if (this.timer >= 0) clearInterval(this.timer);
+    this.timer = -1;
+  }
+
+  /** The user has already agreed to run it. Leaves `busy` on until the script ends. */
+  private runScript(id: string): void {
+    this.busy = true;
+    let error: string = '';
+    try {
+      const res: ModuleResult = JSON.parse(native.daemonSuCtl(this.instanceId, `modscript start ${id}`)) as ModuleResult;
+      if (!res.ok) error = res.error ?? 'ipc';
+    } catch (_e) {
+      error = 'ipc';
+    }
+    if (error.length > 0) {
+      this.busy = false;
+      this.onToast(this.scriptError(error));
+      return;
+    }
+    this.watchScript();
+  }
+
+  private watchScript(): void {
+    this.stopWatching();
+    this.scriptTitle = tr('安装脚本运行中…', 'Install script is running…', this.appLang);
+    this.scriptLog = '';
+    this.timer = setInterval(() => {
+      const st: ScriptStatus | undefined = this.scriptStatus();
+      if (st) this.scriptLog = st.log.trim();
+      if (st && st.running) return;
+      this.stopWatching();
+      this.busy = false;
+      if (st && st.success) {
+        this.changed = true;
+        this.scriptTitle = tr('安装脚本已完成', 'Install script finished', this.appLang);
+      } else {
+        this.scriptTitle = this.scriptError(st ? st.error : 'stopped');
+      }
+      this.reload();
+    }, 500);
+  }
+
+  private scriptError(error: string): string {
+    switch (error) {
+      case 'not running': return tr('请先启动这台设备并等桌面就绪，再运行安装脚本', 'Start this device and wait for its desktop, then run the install script', this.appLang);
+      case 'busy': return tr('另一个安装脚本正在运行', 'Another install script is running', this.appLang);
+      case 'no install script': return tr('找不到安装脚本，请重新安装这个模块', 'Install script not found, please install the module again', this.appLang);
+      case 'script failed': return tr('安装脚本报告失败，模块没有改动', 'The install script failed, the module is unchanged', this.appLang);
+      case 'stopped': return tr('安装脚本被终止（超时或设备停止），模块没有改动', 'The install script was stopped (time limit or device stopped), the module is unchanged', this.appLang);
+      case 'links are not allowed':
+      case 'unsafe file name':
+      case 'too many files':
+      case 'contents too large': return tr('安装脚本生成了不支持的文件（如链接），结果已丢弃', 'The install script made unsupported files (such as links), the result was dropped', this.appLang);
+      default: return tr('安装脚本运行失败', 'Could not run the install script', this.appLang);
+    }
+  }
+
+  private confirmScript(m: ModuleInfo): void {
+    this.getUIContext().showAlertDialog({
+      title: tr('运行安装脚本？', 'Run Install Script?', this.appLang),
+      message: tr(`「${m.name}」的安装脚本会以这台 Android 设备的 root 身份运行，可以读取和修改设备内的所有数据；它对数据的改动不会随模块移除而还原。只运行来源可信的脚本。`,
+        `The install script of "${m.name}" runs as root of this Android device. It can read and change everything inside the device, and those changes stay when the module is removed. Run only scripts you trust.`, this.appLang),
+      primaryButton: { value: tr('取消', 'Cancel', this.appLang), action: () => {} },
+      secondaryButton: { value: tr('运行', 'Run', this.appLang), action: () => { this.runScript(m.id); } }
+    });
   }
 
   private ctl(verb: string, arg: string = ''): Promise<string> {
@@ -110,7 +243,7 @@ export struct ModulePanel {
     if (flags.includes('scripts')) out.push(tr('含开机脚本，会以这台 Android 设备的 root 身份运行', 'Runs scripts as root of this Android device at boot', this.appLang));
     if (flags.includes('zygisk')) out.push(tr('含 Zygisk 部分：不支持，不会生效', 'Zygisk part: not supported, has no effect', this.appLang));
     if (flags.includes('sepolicy')) out.push(tr('含 SELinux 规则：不支持，不会生效', 'SELinux rules: not supported, have no effect', this.appLang));
-    if (flags.includes('customize')) out.push(tr('含安装脚本：不会运行，模块可能不完整', 'Install script: not run, the module may be incomplete', this.appLang));
+    if (flags.includes('customize')) out.push(tr('安装脚本还没运行，模块可能不完整', 'The install script has not run, the module may be incomplete', this.appLang));
     if (flags.includes('product')) out.push(tr('修改 product / system_ext 分区的部分不会生效', 'Changes to product / system_ext have no effect', this.appLang));
     if (flags.includes('native')) out.push(tr('含程序或原生库：手机限制未签名代码，可能无法运行', 'Programs or native libraries: phones restrict unsigned code, they may not run', this.appLang));
     return out;
@@ -162,9 +295,14 @@ export struct ModulePanel {
     const lines: string[] = [`${info.name} ${info.version}`.trim(), `ID：${info.id}`];
     if (info.author.length > 0) lines.push(tr(`作者：${info.author}`, `Author: ${info.author}`, this.appLang));
     if (info.description.length > 0) lines.push(info.description);
-    const warn: string[] = this.warnings(info.flags);
+    const script: boolean = info.flags.includes('customize');
+    const runs: boolean = script && native.daemonIsRunning(this.instanceId);
+    const warn: string[] = this.warnings(info.flags.filter((f: string): boolean => f !== 'customize'));
+    if (runs) warn.push(tr('含安装脚本，安装时会以这台 Android 设备的 root 身份运行，可以修改设备内的所有数据', 'Has an install script. It runs now as root of this Android device and can change everything inside it', this.appLang));
+    else if (script) warn.push(tr('含安装脚本，但设备没有启动，这次不会运行；启动后可在列表里运行', 'Has an install script, which cannot run while the device is off. Start the device and run it from the list', this.appLang));
+    const risky: boolean = !info.willEnable && info.flags.some((f: string): boolean => ['zygisk', 'sepolicy', 'product', 'native'].includes(f));
     if (warn.length > 0) lines.push('', ...warn.map((w: string): string => `• ${w}`));
-    lines.push('', info.willEnable
+    lines.push('', !risky
       ? tr('只安装来源可信的模块。重启设备后生效。', 'Install only modules you trust. Applies after a restart.', this.appLang)
       : tr('因为有不支持的部分，安装后默认停用。只安装来源可信的模块。', 'Starts disabled because parts are not supported. Install only modules you trust.', this.appLang));
     this.getUIContext().showAlertDialog({
@@ -174,23 +312,27 @@ export struct ModulePanel {
       cancel: () => { this.finish(tmp); },
       primaryButton: { value: tr('取消', 'Cancel', this.appLang), action: () => { this.finish(tmp); } },
       secondaryButton: {
-        value: info.update ? tr('更新', 'Update', this.appLang) : tr('安装', 'Install', this.appLang),
-        action: () => { this.install(tmp); }
+        value: runs ? tr('安装并运行脚本', 'Install and Run', this.appLang)
+          : info.update ? tr('更新', 'Update', this.appLang) : tr('安装', 'Install', this.appLang),
+        action: () => { this.install(tmp, runs ? info.id : ''); }
       }
     });
   }
 
-  private async install(tmp: string): Promise<void> {
+  private async install(tmp: string, scriptOf: string): Promise<void> {
+    let ok: boolean = false;
     try {
       const res: ModuleResult = JSON.parse(await this.ctl('install', tmp)) as ModuleResult;
-      if (res.ok) this.changed = true;
-      this.onToast(res.ok ? tr('模块已安装', 'Module installed', this.appLang)
+      ok = res.ok;
+      if (ok) this.changed = true;
+      this.onToast(ok ? tr('模块已安装', 'Module installed', this.appLang)
         : tr('安装失败：', 'Install failed: ', this.appLang) + this.errorText(res.error));
     } catch (_e) {
       this.onToast(tr('安装失败', 'Install failed', this.appLang));
     } finally {
       this.finish(tmp);
     }
+    if (ok && scriptOf.length > 0) this.runScript(scriptOf);
     await this.reload();
   }
 
@@ -205,16 +347,22 @@ export struct ModulePanel {
 
   build() {
     Column({ space: Spacing.SM }) {
-      this.SwitchRow(tr('启用模块', 'Enable Modules', this.appLang),
-        tr('支持替换系统文件、系统属性和开机脚本的模块；不支持 Zygisk / LSPosed', 'File, property and boot script modules. No Zygisk / LSPosed', this.appLang),
-        this.master, 'master')
+      ModuleSwitchRow({
+        title: tr('启用模块', 'Enable Modules', this.appLang),
+        desc: tr('支持替换系统文件、系统属性和开机脚本的模块；不支持 Zygisk / LSPosed', 'File, property and boot script modules. No Zygisk / LSPosed', this.appLang),
+        on: this.master,
+        onSwitch: (v: boolean): void => { this.run('master', v ? 'on' : 'off'); }
+      })
 
       if (this.master) {
-        this.SwitchRow(tr('安全模式', 'Safe Mode', this.appLang),
-          this.autoSafe
+        ModuleSwitchRow({
+          title: tr('安全模式', 'Safe Mode', this.appLang),
+          desc: this.autoSafe
             ? tr('连续两次开机没有完成，已自动停用全部模块。先停用有问题的模块，再关闭安全模式', 'Two boots did not finish, so all modules are off. Disable the faulty module, then turn this off', this.appLang)
             : tr('打开后下次开机不加载任何模块', 'No module is loaded on the next boot', this.appLang),
-          this.safe, 'safe')
+          on: this.safe,
+          onSwitch: (v: boolean): void => { this.run('safe', v ? 'on' : 'off'); }
+        })
 
         ForEach(this.modules, (m: ModuleInfo) => {
           Row({ space: Spacing.SM }) {
@@ -238,8 +386,16 @@ export struct ModulePanel {
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
 
+            if (m.flags.includes('customize')) {
+              Button(tr('运行脚本', 'Run Script', this.appLang), { type: ButtonType.Capsule })
+                .height(ControlSize.BTN_XS)
+                .fontSize(FontSize.MICRO)
+                .enabled(!this.busy)
+                .onClick(() => { this.confirmScript(m); })
+            }
             Button(tr('移除', 'Remove', this.appLang), { type: ButtonType.Capsule })
               .height(ControlSize.BTN_XS)
+              .enabled(!this.busy)
               .fontSize(FontSize.MICRO)
               .fontColor($r('sys.color.font_primary'))
               .backgroundColor($r('sys.color.comp_background_secondary'))
@@ -258,6 +414,24 @@ export struct ModulePanel {
           .fontSize(FontSize.CAPTION)
           .enabled(!this.busy)
           .onClick(() => { this.pick(); })
+
+        if (this.scriptTitle.length > 0) {
+          Text(this.scriptTitle)
+            .fontSize(FontSize.CAPTION)
+            .fontColor($r('sys.color.font_primary'))
+            .width('100%')
+          if (this.scriptLog.length > 0) {
+            Text(this.scriptLog)
+              .fontSize(FontSize.MICRO)
+              .fontFamily('monospace')
+              .fontColor($r('sys.color.font_secondary'))
+              .copyOption(CopyOptions.LocalDevice)
+              .width('100%')
+              .padding(Spacing.SM)
+              .borderRadius(Radius.SM)
+              .backgroundColor($r('sys.color.comp_background_secondary'))
+          }
+        }
       }
       if (this.changed) {
         Text(tr('重启设备后生效', 'Restart the device to apply', this.appLang))
@@ -270,29 +444,5 @@ export struct ModulePanel {
     .padding(Spacing.MD)
     .borderRadius(Radius.MD)
     .backgroundColor($r('sys.color.comp_background_tertiary'))
-  }
-
-  @Builder
-  SwitchRow(title: string, desc: string, on: boolean, verb: string) {
-    Row({ space: Spacing.SM }) {
-      Column({ space: 2 }) {
-        Text(title)
-          .fontSize(FontSize.BODY_MD)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('sys.color.font_primary'))
-        Text(desc)
-          .fontSize(FontSize.MICRO)
-          .fontColor($r('sys.color.font_tertiary'))
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-
-      Toggle({ type: ToggleType.Switch, isOn: on })
-        .selectedColor($r('sys.color.brand'))
-        .onChange((v: boolean) => {
-          if (v !== (verb === 'master' ? this.master : this.safe)) this.run(verb, v ? 'on' : 'off');
-        })
-    }
-    .width('100%')
   }
 }

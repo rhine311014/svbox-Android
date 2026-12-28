@@ -180,5 +180,75 @@ class ModuleTest(unittest.TestCase):
         self.assertEqual(r['name'], 'a?b"\\ ')
 
 
+    # customize.sh: here plain sh runs it; the runner's guest path becomes the staging directory.
+    def script(self, body, files=(), expect_prepare=''):
+        self.assertFalse(self.install([('customize.sh', body), *files])['enabled'])
+        self.assertEqual(self.raw('prepare', 'demo').strip(), expect_prepare)
+        run = self.base / 'modules/.run'
+        text = (run / 'run.sh').read_text().replace('/svbox_install', str(run))
+        (run / 'run.sh').write_text(text.replace('$(getprop ro.build.version.sdk)', '34'))
+        r = subprocess.run(['sh', str(run / 'run.sh')], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        err = self.raw('finish' if r.returncode == 0 else 'failed', 'demo').strip()
+        self.assertFalse(run.exists())
+        return r, err
+
+    def test_install_script_result_is_used(self):
+        me = f'{os.getuid()} {os.getgid()}'
+        r, err = self.script('ui_print "hi $API $ARCH"\n[ $MAGISK_VER_CODE -ge 20400 ] || abort old\n'
+                             'mkdir -p $MODPATH/system/etc; echo made > $MODPATH/system/etc/new; rm $MODPATH/gone\n'
+                             f'set_perm_recursive $MODPATH {me} 0755 0644\nREPLACE="\n/system/fonts\n"\n'
+                             '[ "$(grep_prop name $MODPATH/module.prop)" = Demo ] || abort prop\n', [('gone', 'x')])
+        self.assertEqual((r.returncode, r.stdout, err), (0, 'hi 34 arm64\n', ''))
+        m = self.base / 'modules/demo'
+        self.assertEqual((m / 'system/etc/new').read_text(), 'made\n')
+        self.assertTrue((m / 'system/fonts/.replace').exists())
+        self.assertFalse((m / 'gone').exists() or (m / 'customize.sh').exists() or (self.base / 'modules/.zip-demo').exists())
+        self.assertTrue(self.ctl('list')['modules'][0]['enabled'])
+        self.assertEqual(self.raw('prepare', 'demo').strip(), 'no install script')
+
+    def test_failed_install_script_changes_nothing(self):
+        r, err = self.script('echo bad > $MODPATH/x\nabort "no way"\n')
+        self.assertEqual((r.returncode, r.stdout, err), (1, 'no way\n', ''))
+        self.assertFalse((self.base / 'modules/demo/x').exists())
+        self.assertFalse(self.ctl('list')['modules'][0]['enabled'])
+        self.assertEqual(self.raw('prepare', 'demo').strip(), '')  # can be tried again
+        self.raw('failed', 'demo')
+        self.ctl('remove', 'demo')
+        self.assertFalse((self.base / 'modules/.zip-demo').exists())
+
+    def test_install_script_unpacks_itself(self):
+        r, err = self.script('SKIPUNZIP=1\n[ -e $MODPATH/a ] && abort early\n'
+                             'python3 -m zipfile -e $ZIPFILE $TMPDIR && cp $TMPDIR/a $MODPATH/b\n', [('a', '1')])
+        self.assertEqual((r.returncode, err), (0, ''))
+        self.assertEqual(sorted(p.name for p in (self.base / 'modules/demo').iterdir()), ['b', 'module.prop'])
+
+    def test_hostile_install_script_result_is_refused(self):
+        secret = self.t / 'secret'
+        secret.mkdir()
+        (secret / 'k').write_text('key')
+        for body in (f'ln -s {secret}/k $MODPATH/k', f'ln -s {secret} $MODPATH/d', 'mkfifo $MODPATH/p',
+                     f'rm -r $MODPATH; ln -s {secret} $MODPATH', ': > $MODPATH/.wh.x', 'touch "$MODPATH/a\\\\b"',
+                     'i=0; while [ $i -lt 4001 ]; do echo > $MODPATH/f$i; i=$((i+1)); done'):
+            with self.subTest(body=body):
+                r, err = self.script(body + '\n')
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertNotEqual(err, '')
+                self.assertEqual(sorted(p.name for p in (self.base / 'modules/demo').iterdir()), ['customize.sh', 'module.prop'])
+                self.assertEqual((secret / 'k').read_text(), 'key')
+                self.assertFalse((self.base / 'modules/.new').exists())
+
+    def test_install_script_cannot_change_the_id(self):
+        _, err = self.script('echo id=other > $MODPATH/module.prop\n')
+        self.assertEqual(err, '')
+        self.assertEqual((self.base / 'modules/demo/module.prop').read_text(), PROP)
+
+    def test_install_script_of_a_removed_module_is_dropped(self):
+        self.install([('customize.sh', '')])
+        self.raw('prepare', 'demo')
+        self.ctl('remove', 'demo')
+        self.assertEqual(self.raw('finish', 'demo').strip(), 'no such module')
+        self.assertFalse((self.base / 'modules/demo').exists())
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

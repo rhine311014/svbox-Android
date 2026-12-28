@@ -395,7 +395,32 @@ void SuRequest(const std::string& pkg) {
     g_suResult = "等待选择";
 }
 
+// No Android here: the real code stages and collects, a fixed result stands in for the script.
+std::string g_scriptId, g_scriptBase;
+int64_t g_scriptMs = 0;
+bool g_scriptDone = false, g_scriptOk = false;
+std::string ModScript(const std::string& cmd) {
+    if (cmd != "modscript status") {
+        g_scriptId = cmd.substr(16);
+        const std::string err = svbox_mod::PrepareScript(g_scriptBase, g_scriptId);
+        if (!err.empty()) return "{\"ok\":false,\"error\":\"" + err + "\"}";
+        g_scriptMs = NowMs();
+        g_scriptDone = false;
+        return "{\"ok\":true}";
+    }
+    const bool fail = g_scriptId.find("fail") != std::string::npos;
+    if (g_scriptMs && NowMs() - g_scriptMs > 4000) {
+        g_scriptMs = 0;
+        g_scriptDone = true;
+        g_scriptOk = svbox_mod::FinishScript(g_scriptBase, g_scriptId, !fail).empty() && !fail;
+    }
+    return std::string("{\"ok\":true,\"running\":") + (g_scriptMs ? "true" : "false") + ",\"done\":" + (g_scriptDone ? "true" : "false") +
+           ",\"success\":" + (g_scriptOk ? "true" : "false") + ",\"id\":\"\",\"error\":\"" + (g_scriptDone && fail ? "script failed" : "") +
+           "\",\"log\":\"- 检查设备\\n- 架构 arm64" + (g_scriptDone ? (fail ? "\\n! 不支持此设备" : "\\n- 完成") : "") + "\\n\"}";
+}
+
 std::string SuCtl(const std::string& cmd) {
+    if (cmd.rfind("modscript ", 0) == 0) return Running() ? ModScript(cmd) : "{\"ok\":false,\"error\":\"not running\"}";
     SuExpire();
     std::istringstream in(cmd);
     std::string verb, a, b, c;
@@ -697,6 +722,7 @@ FN(F_daemonSuCtl) { Args a(e, info); LOCK; return Str(e, SuCtl(a.S(1))); }
 FN(F_moduleCtlAsync) {
     Args a(e, info);
     const std::string base = a.S(0) + "/" + a.S(1), verb = a.S(2), arg = a.S(3);
+    { LOCK; g_scriptBase = base; }
     return Async(e, [=] { return svbox_mod::Control(base, verb, arg); });
 }
 FN(F_daemonPollWmEvents) {

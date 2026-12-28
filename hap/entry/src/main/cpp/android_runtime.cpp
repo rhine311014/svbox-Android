@@ -7,6 +7,7 @@
 #include "exec_tier_probe.h"
 #include "shared_app_pool.h"
 #include "../../../../../modules/module_store.h"
+#include "../../../../../su/display_text.h"
 #include "userspace_exec.h"
 #include "ohos_bridge/audio_bridge.h"
 #include "ohos_bridge/avcodec_bridge.h"
@@ -7001,19 +7002,92 @@ void AndroidRuntime::RunModuleScript(const std::string& id, const std::string& s
     std::vector<std::string> argv = BaseSvboxArgs();
     argv.insert(argv.end(), { "-e", "MODDIR=" + dir, "-e", "SVBOX_MODULES=1", "--",
                               "system/bin/sh", dir + "/" + script });
-    const pid_t pid = Spawn(argv, false, logDir + "/module_" + id + "_" + script + ".log");
-    if (pid <= 0) return;
-    bool done = false;
+    const std::string logPath = logDir + "/module_" + id + "_" + script + ".log";
+    const pid_t pid = Spawn(argv, false, logPath);
+    if (pid > 0) (void)WaitModuleScript(pid, logPath, timeoutMs);
+}
+
+int AndroidRuntime::WaitModuleScript(pid_t pid, const std::string& logPath, int timeoutMs) {
+    constexpr off_t kMaxLog = 4 << 20;
+    int st = 0;
+    pid_t r = 0;
     // Stop() may kill and reap it first; waitpid then fails, which also ends the wait.
-    for (int waited = 0; !(done = waitpid(pid, nullptr, WNOHANG) != 0) && waited < timeoutMs; waited += 50) usleep(50000);
-    if (!done) {
-        OH_LOG_WARN(LOG_APP, "Module %{public}s: %{public}s timed out", id.c_str(), script.c_str());
-        kill(-pid, SIGKILL);
-        kill(pid, SIGKILL);
-        waitpid(pid, nullptr, 0);
+    for (int waited = 0; (r = waitpid(pid, &st, WNOHANG)) == 0; waited += 50) {
+        struct stat ls = {};
+        if (waited >= timeoutMs || (stat(logPath.c_str(), &ls) == 0 && ls.st_size > kMaxLog)) {
+            OH_LOG_WARN(LOG_APP, "Module script stopped: %{public}s", logPath.c_str());
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            waitpid(pid, nullptr, 0);
+            break;
+        }
+        usleep(50000);
     }
     std::lock_guard<std::mutex> lk(procMu_);
     pids_.erase(std::remove(pids_.begin(), pids_.end(), pid), pids_.end());
+    return r == pid && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+std::string AndroidRuntime::SuCtl(const std::string& command) {
+    const std::string start = "modscript start ";
+    if (command.rfind(start, 0) == 0) return StartModuleInstallScript(command.substr(start.size()));
+    if (command == "modscript status") return ModuleInstallScriptStatus();
+    return suBroker_.Control(command);
+}
+
+std::string AndroidRuntime::StartModuleInstallScript(const std::string& id) {
+    auto fail = [](const std::string& e) { return "{\"ok\":false,\"error\":" + svbox_su::JsonString(e) + "}"; };
+    if (!running_.load() || !wmAgentReady_.load()) return fail("not running");
+    const std::string logBase = FileExists(androidDir_) ? (androidDir_ + "/hap_logs") : (sandboxFiles_ + "/hap_logs");
+    std::lock_guard<std::mutex> lk(moduleScriptMu_);
+    if (moduleScript_.running) return fail("busy");
+    const std::string err = svbox_mod::PrepareScript(dataBase_, id);
+    if (!err.empty()) return fail(err);
+    // The id is known to be valid from here on.
+    moduleScript_ = {};
+    moduleScript_.id = id;
+    moduleScript_.running = true;
+    moduleScript_.logPath = logBase + "/module_" + id + "_customize.sh.log";
+    std::thread([this, id, base = dataBase_, logPath = moduleScript_.logPath] {
+        const std::string host = svbox_mod::ScriptHostDir(base);
+        unlink(logPath.c_str());
+        // Without the storage views there is room for one more bind, which only this process has.
+        std::vector<std::string> argv = BaseSvboxArgs(false);
+        argv.insert(argv.end(), { "-v", host + ":" + svbox_mod::kInstallGuestDir, "--", "system/bin/sh",
+                                  std::string(svbox_mod::kInstallGuestDir) + "/run.sh" });
+        const pid_t pid = Spawn(argv, false, logPath);
+        const int code = pid > 0 ? WaitModuleScript(pid, logPath, 300000) : -1;
+        if (pid > 0) kill(-pid, SIGKILL); // anything it left in the background
+        ForgetOwnerDbTree(base + "/owner.db", { host }); // before it is deleted
+        const std::string err = svbox_mod::FinishScript(base, id, code == 0);
+        std::lock_guard<std::mutex> lk(moduleScriptMu_);
+        moduleScript_.running = false;
+        moduleScript_.done = true;
+        moduleScript_.success = code == 0 && err.empty();
+        moduleScript_.error = !err.empty() ? err : code == 0 ? "" : code < 0 ? "stopped" : "script failed";
+    }).detach();
+    return "{\"ok\":true}";
+}
+
+std::string AndroidRuntime::ModuleInstallScriptStatus() {
+    std::lock_guard<std::mutex> lk(moduleScriptMu_);
+    const ModuleScriptJob& j = moduleScript_;
+    // The last lines of the output, cleaned for display.
+    std::string tail, shown;
+    const int fd = j.logPath.empty() ? -1 : open(j.logPath.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        char buf[3000];
+        const off_t size = lseek(fd, 0, SEEK_END);
+        const ssize_t n = pread(fd, buf, sizeof(buf), std::max<off_t>(0, size - static_cast<off_t>(sizeof(buf))));
+        if (n > 0) tail.assign(buf, static_cast<size_t>(n));
+        close(fd);
+    }
+    std::istringstream in(tail);
+    for (std::string line; std::getline(in, line);) shown += svbox_su::DisplayText(line) + "\n";
+    auto b = [](bool v) { return v ? "true" : "false"; };
+    return std::string("{\"ok\":true,\"running\":") + b(j.running) + ",\"done\":" + b(j.done) + ",\"success\":" + b(j.success) +
+           ",\"id\":" + svbox_su::JsonString(j.id) + ",\"error\":" + svbox_su::JsonString(j.error) +
+           ",\"log\":" + svbox_su::JsonString(shown) + "}";
 }
 
 std::string AndroidRuntime::InstallApkSync(const std::string& guestApkPath) {

@@ -51,7 +51,8 @@ public:
                            bool useSharedApps = true);
     // App-level root: installs the authorized `su` on the next Start().
     void SetAppRoot(bool enabled) { enableAppRoot_.store(enabled); }
-    std::string SuCtl(const std::string& command) { return suBroker_.Control(command); }
+    // Host UI only. Besides the su broker's commands: "modscript start <id>" and "modscript status".
+    std::string SuCtl(const std::string& command);
     int SuPendingCount() const { return suBroker_.PendingCount(); }
     static std::string ListRunningInstancesJson(const std::string& sandboxTempDir);
     static std::string SendInstanceCtrl(const std::string& sandboxTempDir,
@@ -225,6 +226,16 @@ private:
     std::atomic<bool> enableAppRoot_{false};
     svbox_su::SuBroker suBroker_;
     // Runs one module script as guest root and waits; kills it after timeoutMs.
+    struct ModuleScriptJob {
+        std::string id, error, logPath;
+        bool running = false, done = false, success = false;
+    };
+    std::mutex moduleScriptMu_;
+    ModuleScriptJob moduleScript_;
+    std::string StartModuleInstallScript(const std::string& id);
+    std::string ModuleInstallScriptStatus();
+    // Exit code of a script process, or -1 when it was killed: time limit, too much output, device stopped.
+    int WaitModuleScript(pid_t pid, const std::string& logPath, int timeoutMs);
     void RunModuleScript(const std::string& id, const std::string& script, const std::string& logDir, int timeoutMs);
     std::atomic<bool> enableGms_{false};
     std::string gmsMode_ = "none";

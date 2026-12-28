@@ -2942,6 +2942,7 @@ export struct DeviceSettingsSheet {
           ModulePanel({
             filesDir: this.filesDir,
             dataSubdir: this.instance.dataSubdir,
+            instanceId: this.instance.id,
             onToast: (msg: string): void => { this.onToast(msg); }
           })
         }

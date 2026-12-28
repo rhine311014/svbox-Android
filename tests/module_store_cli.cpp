@@ -16,6 +16,10 @@ int main(int argc, char** argv) {
         std::cout << svbox_mod::Props(plan, managed, log);
         const int placed = svbox_mod::ApplyFiles(plan, arg, log);
         std::cout << "placed " << placed << "\n";
+    } else if (verb == "prepare") {
+        std::cout << svbox_mod::PrepareScript(base, arg) << "\n";
+    } else if (verb == "finish" || verb == "failed") {
+        std::cout << svbox_mod::FinishScript(base, arg, verb == "finish") << "\n";
     } else if (verb == "booted") {
         svbox_mod::BootCompleted(base);
     } else {

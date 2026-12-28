@@ -12,6 +12,7 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
@@ -31,6 +32,20 @@ constexpr int kMaxFailedBoots = 2;
 constexpr const char* kStateHeader = "svbox-modules-v1";
 
 std::mutex gMu; // Control() may run on several worker threads
+
+// The UI and the device's own process both change the repository.
+class RepoLock {
+public:
+    explicit RepoLock(const std::string& repo) : lk_(gMu) {
+        fd_ = open((repo + "/.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        while (fd_ >= 0 && flock(fd_, LOCK_EX) != 0 && errno == EINTR) {}
+    }
+    ~RepoLock() { if (fd_ >= 0) close(fd_); }
+
+private:
+    std::lock_guard<std::mutex> lk_;
+    int fd_ = -1;
+};
 
 std::string ErrorJson(const std::string& what) {
     return "{\"ok\":false,\"error\":" + JsonString(what) + "}";
@@ -381,6 +396,82 @@ std::vector<std::string> TreeFiles(const std::string& root, const std::string& r
     return out;
 }
 
+// Copies a tree the guest could write. Every level is opened relative to its
+// parent without following links, so nothing outside `src` is ever read.
+struct Collect {
+    size_t entries = 0;
+    uint64_t bytes = 0;
+    std::string error;
+
+    void Run(int src, const std::string& dst, const std::string& rel) { // closes src
+        DIR* d = fdopendir(src);
+        if (!d) { close(src); error = "cannot read result"; return; }
+        while (struct dirent* e = readdir(d)) {
+            const std::string n = e->d_name;
+            if (n == "." || n == "..") continue;
+            const std::string r = rel.empty() ? n : rel + "/" + n;
+            struct stat st = {};
+            if (++entries > kMaxEntries) error = "too many files";
+            else if (!SafeName(r)) error = "unsafe file name";
+            else if (fstatat(dirfd(d), n.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) error = "cannot read result";
+            else if (S_ISDIR(st.st_mode)) {
+                const int fd = openat(dirfd(d), n.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                if (fd < 0 || !MakeDirs(dst + "/" + r)) { if (fd >= 0) close(fd); error = "cannot read result"; }
+                else Run(fd, dst, r);
+            } else if (S_ISREG(st.st_mode)) {
+                File(dirfd(d), n, dst + "/" + r);
+            } else {
+                error = "links are not allowed";
+            }
+            if (!error.empty()) break;
+        }
+        closedir(d);
+    }
+
+private:
+    void File(int dir, const std::string& name, const std::string& dst) {
+        const int in = openat(dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        const int out = in < 0 ? -1 : open(dst.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        struct stat st = {};
+        bool ok = out >= 0 && fstat(in, &st) == 0 && S_ISREG(st.st_mode);
+        uint8_t buf[65536];
+        while (ok) {
+            const ssize_t r = read(in, buf, sizeof(buf));
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) { ok = r == 0; break; }
+            bytes += static_cast<uint64_t>(r);
+            if (bytes > kMaxTotalBytes) { error = "contents too large"; break; }
+            ok = WriteAll(out, buf, static_cast<size_t>(r));
+        }
+        if (in >= 0) close(in);
+        if (out >= 0) ok = close(out) == 0 && ok;
+        if (!ok && error.empty()) error = "cannot read result";
+    }
+};
+
+// Install environment for customize.sh. MAGISK_VER_CODE states the module
+// format that is understood (v20.4, before Zygisk), not that Magisk is here.
+constexpr const char* kRunner = R"SH(umask 022
+export MODPATH=/svbox_install/mod TMPDIR=/svbox_install/tmp ZIPFILE=/svbox_install/module.zip
+export BOOTMODE=true ARCH=arm64 ABI=arm64-v8a IS64BIT=true ARM=false ARM64=true X86=false X64=false
+export MAGISK_VER=SVBox MAGISK_VER_CODE=20400 SVBOX_MODULES=1
+API=$(getprop ro.build.version.sdk); export API
+REPLACE=
+ui_print() { echo "$1"; }
+abort() { ui_print "$1"; exit 1; }
+set_perm() { chown "$2:$3" "$1" && chmod "$4" "$1"; }
+set_perm_recursive() {
+  find "$1" -type d 2>/dev/null | while read -r p; do set_perm "$p" "$2" "$3" "$4"; done
+  find "$1" -type f 2>/dev/null | while read -r p; do set_perm "$p" "$2" "$3" "$5"; done
+}
+mktouch() { mkdir -p "${1%/*}" 2>/dev/null; if [ -z "$2" ]; then : > "$1"; else echo "$2" > "$1"; fi; }
+grep_prop() { k=$1; shift; [ $# -eq 0 ] && set -- /system/build.prop; sed -n "s/^$k=//p" "$@" 2>/dev/null | head -n 1; }
+cd "$TMPDIR" || exit 1
+. "$MODPATH/customize.sh"
+for t in $REPLACE; do mktouch "$MODPATH$t/.replace"; done
+exit 0
+)SH";
+
 // ------------------------------------------------------------------ state
 
 std::string Repo(const std::string& dataBase) { return dataBase + "/modules"; }
@@ -459,6 +550,31 @@ std::string Inspect(Zip& zip, const std::string& path, Info& info, std::set<std:
     return "";
 }
 
+// The package itself, kept until customize.sh has run ($ZIPFILE).
+std::string KeptZip(const std::string& dataBase, const std::string& id) { return Repo(dataBase) + "/.zip-" + id; }
+
+// Puts <repo>/.new in place of the module. Returns "" or an error.
+std::string Commit(const std::string& dataBase, const std::string& id, bool enabled) {
+    const std::string repo = Repo(dataBase), dst = repo + "/" + id, tmp = repo + "/.new", old = repo + "/.old";
+    RemoveTree(old);
+    const bool had = Exists(dst);
+    if (had && rename(dst.c_str(), old.c_str()) != 0) { RemoveTree(tmp); return "cannot write"; }
+    if (rename(tmp.c_str(), dst.c_str()) != 0) {
+        if (had) (void)!rename(old.c_str(), dst.c_str());
+        RemoveTree(tmp);
+        return "cannot write";
+    }
+    State s = Load(dataBase);
+    s.modules[id] = enabled;
+    if (!Save(dataBase, s)) {
+        RemoveTree(dst);
+        if (had) (void)!rename(old.c_str(), dst.c_str());
+        return "cannot save";
+    }
+    RemoveTree(old);
+    return "";
+}
+
 std::string Install(const std::string& dataBase, const std::string& path) {
     Zip zip;
     Info info;
@@ -466,11 +582,9 @@ std::string Install(const std::string& dataBase, const std::string& path) {
     const std::string err = Inspect(zip, path, info, flags);
     if (!err.empty()) return ErrorJson(err);
 
-    const std::string repo = Repo(dataBase), dst = repo + "/" + info.id;
-    // Module ids start with a letter, so these cannot be one.
-    const std::string tmp = repo + "/.new", old = repo + "/.old";
+    // Module ids start with a letter, so no dot name in the repository is one.
+    const std::string tmp = Repo(dataBase) + "/.new";
     RemoveTree(tmp);
-    RemoveTree(old);
     if (!MakeDirs(tmp)) return ErrorJson("cannot write");
     for (const auto& e : zip.entries) {
         if (StartsWith(e.name, "META-INF")) continue;
@@ -482,29 +596,19 @@ std::string Install(const std::string& dataBase, const std::string& path) {
         if (fd >= 0) ok = close(fd) == 0 && ok;
         if (!ok) { RemoveTree(tmp); return ErrorJson("damaged zip file or no space left"); }
     }
-    const bool had = Exists(dst);
-    if (had && rename(dst.c_str(), old.c_str()) != 0) { RemoveTree(tmp); return ErrorJson("cannot write"); }
-    State s = Load(dataBase);
-    if (rename(tmp.c_str(), dst.c_str()) != 0) {
-        if (had) (void)!rename(old.c_str(), dst.c_str());
-        RemoveTree(tmp);
-        return ErrorJson("cannot write");
-    }
-    s.modules[info.id] = !Risky(flags);
-    if (!Save(dataBase, s)) {
-        RemoveTree(dst);
-        if (had) (void)!rename(old.c_str(), dst.c_str());
-        return ErrorJson("cannot save");
-    }
-    RemoveTree(old);
+    const std::string zipCopy = KeptZip(dataBase, info.id);
+    unlink(zipCopy.c_str());
+    if (flags.count("customize") && !CopyFile(path, zipCopy, 0600)) { RemoveTree(tmp); return ErrorJson("cannot write"); }
+    const std::string failed = Commit(dataBase, info.id, !Risky(flags));
+    if (!failed.empty()) { unlink(zipCopy.c_str()); return ErrorJson(failed); }
     return "{\"ok\":true,\"enabled\":" + std::string(Risky(flags) ? "false" : "true") + "}";
 }
 
 } // namespace
 
 std::string Control(const std::string& dataBase, const std::string& verb, const std::string& arg) {
-    std::lock_guard<std::mutex> lk(gMu);
     if (dataBase.empty()) return ErrorJson("no device");
+    const RepoLock lk(Repo(dataBase));
     if (verb == "list") return ListJson(dataBase);
     if (verb == "inspect") {
         Zip zip;
@@ -531,8 +635,71 @@ std::string Control(const std::string& dataBase, const std::string& verb, const 
         return ErrorJson("unknown command");
     }
     if (!Save(dataBase, s)) return ErrorJson("cannot save");
-    if (verb == "remove") RemoveTree(Repo(dataBase) + "/" + arg);
+    if (verb == "remove") {
+        RemoveTree(Repo(dataBase) + "/" + arg);
+        unlink(KeptZip(dataBase, arg).c_str());
+    }
     return "{\"ok\":true}";
+}
+
+std::string ScriptHostDir(const std::string& dataBase) { return Repo(dataBase) + "/.run"; }
+
+std::string PrepareScript(const std::string& dataBase, const std::string& id) {
+    if (dataBase.empty()) return "no device";
+    const RepoLock lk(Repo(dataBase));
+    const std::string dir = Repo(dataBase) + "/" + id, run = ScriptHostDir(dataBase);
+    if (!Load(dataBase).modules.count(id)) return "no such module";
+    if (!IsFile(dir + "/customize.sh") || !IsFile(KeptZip(dataBase, id))) return "no install script";
+    // As in Magisk, a line SKIPUNZIP=1 means the script unpacks $ZIPFILE itself.
+    bool skip = false;
+    std::istringstream in(ReadText(dir + "/customize.sh"));
+    for (std::string line; std::getline(in, line);) skip = skip || line == "SKIPUNZIP=1";
+
+    RemoveTree(run);
+    bool ok = MakeDirs(run + "/mod") && MakeDirs(run + "/tmp") && WriteText(run + "/run.sh", kRunner) &&
+              CopyFile(KeptZip(dataBase, id), run + "/module.zip", 0644);
+    for (const auto& rel : TreeFiles(dir)) {
+        if (!ok) break;
+        if (skip && rel != "customize.sh" && rel != "module.prop") continue;
+        const std::string dst = run + "/mod/" + rel;
+        ok = MakeDirs(dst.substr(0, dst.rfind('/'))) && CopyFile(dir + "/" + rel, dst, 0644);
+    }
+    if (ok) return "";
+    RemoveTree(run);
+    return "cannot write";
+}
+
+std::string FinishScript(const std::string& dataBase, const std::string& id, bool ok) {
+    if (dataBase.empty()) return "no device";
+    const RepoLock lk(Repo(dataBase));
+    const std::string dir = Repo(dataBase) + "/" + id, tmp = Repo(dataBase) + "/.new", run = Repo(dataBase) + "/.ran";
+    // Away from the guest's mount: a process the script left behind loses its path to it.
+    RemoveTree(run);
+    if (rename(ScriptHostDir(dataBase).c_str(), run.c_str()) != 0) return ok ? "cannot read result" : "";
+    std::string err;
+    if (ok) {
+        RemoveTree(tmp);
+        Collect c;
+        const int src = open((run + "/mod").c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (!Load(dataBase).modules.count(id)) c.error = "no such module";
+        else if (src < 0 || !MakeDirs(tmp)) c.error = "cannot read result";
+        if (c.error.empty()) c.Run(src, tmp, "");
+        else if (src >= 0) close(src);
+        err = c.error;
+        if (err.empty()) {
+            unlink((tmp + "/customize.sh").c_str()); // done
+            // The script may reword module.prop but not turn into another module.
+            if (ParseInfo(ReadText(tmp + "/module.prop")).id != id) {
+                RemoveTree(tmp + "/module.prop");
+                if (!CopyFile(dir + "/module.prop", tmp + "/module.prop", 0600)) err = "cannot write";
+            }
+        }
+        if (err.empty()) err = Commit(dataBase, id, !Risky(Flags(TreeFiles(tmp))));
+        else RemoveTree(tmp);
+        if (err.empty()) unlink(KeptZip(dataBase, id).c_str());
+    }
+    RemoveTree(run);
+    return err;
 }
 
 BootPlan PrepareBoot(const std::string& dataBase) {

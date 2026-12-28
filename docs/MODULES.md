@@ -11,12 +11,22 @@ SVBox 能安装一部分 Magisk 格式的模块 zip。这里没有 Magisk，也�
 | `post-fs-data.sh` | zygote 启动前运行，最多 10 秒 |
 | `service.sh` | zygote 启动几秒后运行，最多 5 分钟 |
 | `boot-completed.sh` | 桌面服务就绪后运行，最多 1 分钟 |
-| `customize.sh` | **不运行** |
+| `customize.sh` | 你确认后，在设备运行时执行一次，最多 5 分钟（见下） |
 | `zygisk/`、`sepolicy.rule` | **不支持** |
 | `system/product/`、`system/system_ext/` | **不生效**：这两个分区直接从镜像挂载 |
 | 程序和 `.so` | 会叠加，但手机限制未签名代码，可能无法运行 |
 
-含后五类内容的模块安装后默认停用，界面会写明原因。没有提供 `magisk` 命令。
+含后四类内容，或安装脚本还没成功运行的模块默认停用，界面会写明原因。没有提供 `magisk` 命令。
+
+## 安装脚本 `customize.sh`
+
+- 以容器内 root 运行，能读写这台 Android 设备里的所有数据。界面会先说明并要求确认；设备没启动时只安装文件，之后可在列表里点“运行脚本”。
+- 只有这个进程能看到临时目录 `/svbox_install`。成功后宿主把 `$MODPATH` 的内容收回；失败、超时或设备停止时模块保持原样，可以重试。
+- 收回时拒绝链接、特殊文件、不安全的文件名和超出大小限制的结果。
+- 提供：`MODPATH`、`TMPDIR`、`ZIPFILE`、`ARCH`、`API`、`BOOTMODE`、`REPLACE`、`SKIPUNZIP=1`、`ui_print`、`abort`、`set_perm`、`set_perm_recursive`、`mktouch`、`grep_prop`。
+- `MAGISK_VER` 是 `SVBox`，`MAGISK_VER_CODE` 是 `20400`，只表示支持的模块格式（Zygisk 之前的版本），不代表装了 Magisk。
+- 不支持音量键选择；脚本自带的程序在手机上可能无法运行。
+- 脚本对 `/data` 的改动不会随模块移除而还原。
 
 ## 规则
 
