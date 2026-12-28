@@ -24,7 +24,7 @@ constexpr const char* kGuestDir = "/svbox_modules";
 
 // Host UI commands; the answer is JSON with "ok".
 //   list | inspect <zip> | install <zip> | enable <id> | disable <id> |
-//   remove <id> | master on|off | safe on|off
+//   remove <id> | master on|off | safe on|off | zygisk on|off
 std::string Control(const std::string& dataBase, const std::string& verb, const std::string& arg);
 
 struct Module {
@@ -36,6 +36,7 @@ struct Module {
 struct BootPlan {
     std::vector<Module> modules; // enabled ones in the order they apply; empty when inactive
     std::string note;            // for boot.log
+    bool zygiskRequested = false; // after master and safe-mode checks, not a readiness signal
 };
 
 // customize.sh runs once, after the user agreed, in a guest process of its own
@@ -50,7 +51,7 @@ std::string FinishScript(const std::string& dataBase, const std::string& id, boo
 
 // Call once per boot. Two boots in a row without BootCompleted() put modules
 // into safe mode until the user clears it.
-BootPlan PrepareBoot(const std::string& dataBase);
+BootPlan PrepareBoot(const std::string& dataBase, bool fullBoot = true);
 void BootCompleted(const std::string& dataBase);
 
 using Log = std::function<void(const std::string&)>;

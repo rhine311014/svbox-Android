@@ -351,8 +351,12 @@ std::set<std::string> Flags(const std::vector<std::string>& files) {
         else if (n == "system.prop") f.insert("props");
         else if (n == "customize.sh") f.insert("customize");
         else if (n == "sepolicy.rule") f.insert("sepolicy");
-        else if (StartsWith(n, "zygisk/")) f.insert("zygisk");
-        else if (StartsWith(n, "system/product/") || StartsWith(n, "system/system_ext/")) f.insert("product");
+        else if (StartsWith(n, "zygisk/")) {
+            f.insert("zygisk");
+            // Only the names declared in the package. No ELF is executed or trusted.
+            if (n == "zygisk/arm64-v8a.so") f.insert("zygisk_arm64");
+            if (n == "zygisk/armeabi-v7a.so") f.insert("zygisk_arm32");
+        } else if (StartsWith(n, "system/product/") || StartsWith(n, "system/system_ext/")) f.insert("product");
         else if (StartsWith(n, "system/")) {
             f.insert("files");
             if (EndsWith(n, ".so") || n.find("/bin/") != std::string::npos || n.find("/xbin/") != std::string::npos)
@@ -477,7 +481,7 @@ exit 0
 std::string Repo(const std::string& dataBase) { return dataBase + "/modules"; }
 
 struct State {
-    bool master = false, safe = false;
+    bool master = false, safe = false, zygisk = false;
     std::map<std::string, bool> modules; // id -> enabled, in the order they apply
 };
 
@@ -494,6 +498,7 @@ State Load(const std::string& dataBase) {
         std::getline(f, b, '\t');
         if (kind == "master") s.master = a == "1";
         else if (kind == "safe") s.safe = a == "1";
+        else if (kind == "zygisk") s.zygisk = a == "1";
         else if (kind == "mod" && ValidId(a) && IsFile(Repo(dataBase) + "/" + a + "/module.prop")) s.modules[a] = b == "1";
     }
     return s;
@@ -501,29 +506,41 @@ State Load(const std::string& dataBase) {
 
 bool Save(const std::string& dataBase, const State& s) {
     std::string o = std::string(kStateHeader) + "\nmaster\t" + (s.master ? "1" : "0") + "\nsafe\t" + (s.safe ? "1" : "0") + "\n";
+    o += std::string("zygisk\t") + (s.zygisk ? "1\n" : "0\n");
     for (const auto& m : s.modules) o += "mod\t" + m.first + "\t" + (m.second ? "1" : "0") + "\n";
     return MakeDirs(Repo(dataBase)) && WriteText(Repo(dataBase) + "/state.tsv", o);
 }
 
 std::string GuardPath(const std::string& dataBase) { return Repo(dataBase) + "/failed_boots"; }
 
-int FailedBoots(const std::string& dataBase) {
-    const std::string t = ReadText(GuardPath(dataBase));
-    return t.empty() || t[0] < '0' || t[0] > '9' ? 0 : t[0] - '0';
+// The counter includes the boot in progress. A second attempt is not itself a
+// recovery boot. Mark recovery only when a later boot actually skips modules.
+const std::string kRecoveryGuard = std::to_string(kMaxFailedBoots) + " safe\n";
+bool AutoSafe(const std::string& guard) { return guard == kRecoveryGuard; }
+
+int FailedBoots(const std::string& guard) {
+    if (AutoSafe(guard)) return kMaxFailedBoots;
+    return guard.empty() || guard[0] < '0' || guard[0] > '9' ? 0 : guard[0] - '0';
 }
+
+std::string LastDecisionPath(const std::string& dataBase) { return Repo(dataBase) + "/last_zygisk_decision"; }
 
 std::string ListJson(const std::string& dataBase) {
     const State s = Load(dataBase);
-    const bool autoSafe = FailedBoots(dataBase) >= kMaxFailedBoots;
+    const bool autoSafe = AutoSafe(ReadText(GuardPath(dataBase)));
     std::string o = std::string("{\"ok\":true,\"master\":") + (s.master ? "true" : "false") + ",\"safe\":" +
-                    (s.safe || autoSafe ? "true" : "false") + ",\"autoSafe\":" + (autoSafe ? "true" : "false") + ",\"modules\":[";
+                    (s.safe || autoSafe ? "true" : "false") + ",\"autoSafe\":" + (autoSafe ? "true" : "false") +
+                    ",\"zygisk\":" + (s.zygisk ? "true" : "false") +
+                    ",\"lastZygiskDecision\":" + JsonString(ReadText(LastDecisionPath(dataBase))) + ",\"modules\":[";
     bool first = true;
     for (const auto& m : s.modules) {
         const std::string dir = Repo(dataBase) + "/" + m.first;
         Info i = ParseInfo(ReadText(dir + "/module.prop"));
         i.id = m.first;
+        const auto flags = Flags(TreeFiles(dir));
         o += (first ? "{" : ",{") + InfoJson(i) + ",\"enabled\":" + (m.second ? "true" : "false") +
-             ",\"flags\":" + FlagsJson(Flags(TreeFiles(dir))) + "}";
+             ",\"hasZygisk\":" + (flags.count("zygisk") ? "true" : "false") +
+             ",\"flags\":" + FlagsJson(flags) + "}";
         first = false;
     }
     return o + "]}";
@@ -628,13 +645,16 @@ std::string Control(const std::string& dataBase, const std::string& verb, const 
         if (it == s.modules.end()) return ErrorJson("no such module");
         if (verb == "remove") s.modules.erase(it);
         else it->second = verb == "enable";
-    } else if ((verb == "master" || verb == "safe") && (arg == "on" || arg == "off")) {
-        (verb == "master" ? s.master : s.safe) = arg == "on";
-        if (verb == "safe" && arg == "off") unlink(GuardPath(dataBase).c_str());
+    } else if ((verb == "master" || verb == "safe" || verb == "zygisk") && (arg == "on" || arg == "off")) {
+        if (verb == "master") s.master = arg == "on";
+        else if (verb == "zygisk") s.zygisk = arg == "on";
+        else s.safe = arg == "on";
     } else {
         return ErrorJson("unknown command");
     }
     if (!Save(dataBase, s)) return ErrorJson("cannot save");
+    if (verb == "safe" && arg == "off" && unlink(GuardPath(dataBase).c_str()) != 0 && errno != ENOENT)
+        return ErrorJson("cannot clear boot counter");
     if (verb == "remove") {
         RemoveTree(Repo(dataBase) + "/" + arg);
         unlink(KeptZip(dataBase, arg).c_str());
@@ -702,13 +722,33 @@ std::string FinishScript(const std::string& dataBase, const std::string& id, boo
     return err;
 }
 
-BootPlan PrepareBoot(const std::string& dataBase) {
+BootPlan PrepareBoot(const std::string& dataBase, bool fullBoot) {
+    const RepoLock lk(Repo(dataBase));
     BootPlan plan;
     const State s = Load(dataBase);
-    const int failed = FailedBoots(dataBase);
-    if (!s.master) { plan.note = "off"; return plan; }
+    const std::string guard = ReadText(GuardPath(dataBase));
+    const int failed = FailedBoots(guard);
+    // Keep the boot decision independent from preferences changed while Android is running.
+    const auto record = [&](const std::string& reason) {
+        if (!fullBoot) return;
+        const auto path = LastDecisionPath(dataBase);
+        if (!s.zygisk && !Exists(path)) return;
+        const std::string decision = s.zygisk ? reason : "off";
+        if (ReadText(path) != decision && !WriteText(path, decision)) {
+            unlink(path.c_str());
+            plan.note += " (cannot save Zygisk status)";
+        }
+    };
+    if (!s.master) {
+        plan.note = "off";
+        record("modules_off");
+        return plan;
+    }
     if (s.safe || failed >= kMaxFailedBoots) {
         plan.note = s.safe ? "safe mode" : "safe mode (previous boots did not finish)";
+        if (!s.safe && fullBoot && !AutoSafe(guard) && !WriteText(GuardPath(dataBase), kRecoveryGuard))
+            plan.note += " (cannot save recovery status)";
+        record(s.safe ? "safe" : "auto_safe");
         return plan;
     }
     for (const auto& m : s.modules) {
@@ -722,16 +762,23 @@ BootPlan PrepareBoot(const std::string& dataBase) {
         plan.modules.push_back(std::move(x));
     }
     // Without a working counter a bad module could never be recovered from.
-    if (!plan.modules.empty() && !WriteText(GuardPath(dataBase), std::to_string(failed + 1) + "\n")) {
+    if (fullBoot && !plan.modules.empty() && !WriteText(GuardPath(dataBase), std::to_string(failed + 1) + "\n")) {
         plan.modules.clear();
         plan.note = "off (cannot write boot counter)";
+        record("counter_error");
         return plan;
     }
+    plan.zygiskRequested = fullBoot && s.zygisk;
     plan.note = std::to_string(plan.modules.size()) + " enabled";
+    record("unavailable");
     return plan;
 }
 
-void BootCompleted(const std::string& dataBase) { unlink(GuardPath(dataBase).c_str()); }
+void BootCompleted(const std::string& dataBase) {
+    const RepoLock lk(Repo(dataBase));
+    const auto path = GuardPath(dataBase);
+    if (!AutoSafe(ReadText(path))) unlink(path.c_str());
+}
 
 std::string Props(const BootPlan& plan, const std::set<std::string>& managed, const Log& log) {
     std::map<std::string, std::string> out;
@@ -758,7 +805,12 @@ int ApplyFiles(const BootPlan& plan, const std::string& injectLayer, const Log& 
     for (const auto& m : plan.modules) {
         int kept = 0, unsupported = 0, failed = 0, count = 0;
         const bool scripts = m.postFsData || m.service || m.bootCompleted;
+        int skippedZygisk = 0;
         for (const std::string& rel : TreeFiles(m.dir)) {
+            if (StartsWith(rel, "zygisk/")) {
+                ++skippedZygisk;
+                continue;
+            }
             std::string dst = rel;
             mode_t mode = 0644;
             if (StartsWith(rel, "system/product/") || StartsWith(rel, "system/system_ext/")) {
@@ -767,7 +819,7 @@ int ApplyFiles(const BootPlan& plan, const std::string& injectLayer, const Log& 
             } else if (StartsWith(rel, "system/")) {
                 if (StartsWith(rel, "system/vendor/")) dst = rel.substr(7);
                 if (dst.find("/bin/") != std::string::npos || dst.find("/xbin/") != std::string::npos) mode = 0755;
-            } else if (scripts && !StartsWith(rel, "zygisk/")) {
+            } else if (scripts) {
                 dst = std::string(kGuestDir + 1) + "/" + m.id + "/" + rel;
                 mode = 0755;
             } else {
@@ -788,6 +840,8 @@ int ApplyFiles(const BootPlan& plan, const std::string& injectLayer, const Log& 
             if (!placed.insert(dst).second) log("module " + m.id + ": replaces an earlier module's " + dst);
             ++count;
         }
+        if (skippedZygisk > 0)
+            log("module " + m.id + ": skipped " + std::to_string(skippedZygisk) + " Zygisk files (no loader)");
         log("module " + m.id + ": files=" + std::to_string(count) + " keptSvbox=" + std::to_string(kept) +
             " unsupported=" + std::to_string(unsupported) + " failed=" + std::to_string(failed));
     }
