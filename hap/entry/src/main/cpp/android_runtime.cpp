@@ -5106,7 +5106,7 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
         "persist.adb.tcp.port=" + std::to_string(targetAdbPort) + "\n");
 
     // Modules: properties go after SVBox's own, before propd and the staged build.prop read the file.
-    const svbox_mod::BootPlan modulePlan = svbox_mod::PrepareBoot(dataBase_);
+    const svbox_mod::BootPlan modulePlan = svbox_mod::PrepareBoot(dataBase_, mode != "bootanim");
     std::vector<std::string> moduleLog{ "Modules: " + modulePlan.note }; // boot.log opens below
     if (!modulePlan.modules.empty()) {
         std::set<std::string> managed;
@@ -6437,6 +6437,7 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
         // never render blank/incomplete UI or trip integrity checks.
         if (modulePlan.zygiskRequested) {
             logLine("Zygisk: unavailable (guest loader not built in), using stock zygote");
+            logLine("LSPosed: daemon not started, API version unverified");
         }
         const auto zygCmd = svbox::StockZygote64(zfd, ufd, syscallModeSnap == "adaptive");
         pid_t zygPid = runSvbox("zygote64", zygCmd, true, { zfd, ufd });
@@ -6596,7 +6597,9 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
 
             auto runPostBootSettings = [&]() {
                 if (!running_.load()) return;
-                svbox_mod::BootCompleted(dataBase_);
+                // A recovery boot did not exercise the modules. Keep automatic safe mode
+                // latched until the user explicitly clears it.
+                if (!modulePlan.modules.empty()) svbox_mod::BootCompleted(dataBase_);
                 for (const auto& m : modulePlan.modules) {
                     if (m.bootCompleted) std::thread(&AndroidRuntime::RunModuleScript, this, m.id, "boot-completed.sh", logDir, 60000).detach();
                 }

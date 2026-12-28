@@ -139,15 +139,37 @@ public class MainActivity extends Activity {
 
     private void renderModules(JSONObject state) {
         JSONArray modules = state.optJSONArray("modules");
-        if (!state.optBoolean("ok") || modules == null || modules.length() == 0) return;
+        if (!state.optBoolean("ok") || modules == null) return;
+        boolean requested = state.optBoolean("zygisk");
+        String last = state.optString("lastZygiskDecision");
+        boolean showZygisk = requested || (!last.isEmpty() && !last.equals("off"));
+        if (modules.length() == 0 && !showZygisk) return;
         root.addView(text("模块", 19));
-        root.addView(text(!state.optBoolean("master") ? "模块功能未开启。"
-                : state.optBoolean("safe") ? "安全模式：模块已全部停用。" : "安装和开关请到 SVBox 的设备设置，重启设备后生效。", 15));
+        boolean master = state.optBoolean("master");
+        boolean safe = state.optBoolean("safe");
+        root.addView(text(!master ? "模块功能未开启。"
+                : safe ? "安全模式已开启，重启后不加载模块。" : "安装和开关请到 SVBox 的设备设置，重启设备后生效。", 15));
+        if (showZygisk) {
+            root.addView(text(requested ? "已打开 Zygisk 开关，当前版本没有加载器。" : "已关闭 Zygisk 开关。", 15));
+            String reason;
+            switch (last) {
+                case "off": reason = "Zygisk 开关已关闭"; break;
+                case "modules_off": reason = "模块总开关已关闭"; break;
+                case "safe": reason = "安全模式已阻止加载"; break;
+                case "auto_safe": reason = "连续启动失败，已自动停用"; break;
+                case "counter_error": reason = "无法写入启动计数，已停用模块"; break;
+                case "unavailable": reason = "加载器不可用，未启动 LSPosed，API 版本未验证"; break;
+                default: reason = "暂无记录";
+            }
+            root.addView(text("上次启动检查（Zygisk）  " + reason, 15));
+        }
         for (int i = 0; i < modules.length(); i++) {
             JSONObject m = modules.optJSONObject(i);
             if (m == null) continue;
-            root.addView(text(m.optString("name") + " " + m.optString("version")
-                    + (m.optBoolean("enabled") ? " · 已启用" : " · 已停用"), 15));
+            String enabled = !m.optBoolean("enabled") ? "已停用"
+                    : !master || safe ? "已勾选，受总开关或安全模式限制" : "已勾选";
+            root.addView(text(m.optString("name") + " " + m.optString("version") + " · " + enabled
+                    + (m.optBoolean("hasZygisk") ? " · 跳过 Zygisk 部分" : ""), 15));
         }
     }
 

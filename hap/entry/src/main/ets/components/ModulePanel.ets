@@ -23,6 +23,7 @@ interface ModuleList {
   safe: boolean;
   autoSafe: boolean;
   zygisk: boolean;
+  lastZygiskDecision: string;
   modules: ModuleInfo[];
 }
 
@@ -99,6 +100,7 @@ export struct ModulePanel {
   @State private safe: boolean = false;
   @State private autoSafe: boolean = false;
   @State private zygisk: boolean = false;
+  @State private lastZygiskDecision: string = '';
   @State private modules: ModuleInfo[] = [];
   @State private busy: boolean = false;
   @State private changed: boolean = false;
@@ -209,19 +211,28 @@ export struct ModulePanel {
       this.safe = st.safe;
       this.autoSafe = st.autoSafe;
       this.zygisk = st.zygisk;
+      this.lastZygiskDecision = st.lastZygiskDecision ?? '';
       this.modules = st.modules;
     } catch (_e) {
     }
   }
 
   private async run(verb: string, arg: string): Promise<void> {
-    let ok: boolean = false;
+    let result: ModuleResult = { ok: false };
     try {
-      ok = (JSON.parse(await this.ctl(verb, arg)) as ModuleResult).ok;
+      result = JSON.parse(await this.ctl(verb, arg)) as ModuleResult;
     } catch (_e) {
     }
-    if (ok) this.changed = true;
-    else this.onToast(tr('保存失败，请重试', 'Could not save, please retry', this.appLang));
+    if (result.ok && verb === 'zygisk') {
+      this.onToast(tr('已保存偏好，当前版本没有 Zygisk 加载器', 'Preference saved. This build has no Zygisk loader.', this.appLang));
+    } else if (result.ok) {
+      this.changed = true;
+    } else if (result.error === 'cannot clear boot counter') {
+      this.onToast(tr('未能清除启动失败记录，请检查设备存储后重试',
+        'Could not clear the boot failure counter. Check device storage and try again.', this.appLang));
+    } else {
+      this.onToast(tr('保存失败，请重试', 'Could not save, please retry', this.appLang));
+    }
     await this.reload();
   }
 
@@ -240,11 +251,33 @@ export struct ModulePanel {
     }
   }
 
+  private lastZygiskText(): string {
+    switch (this.lastZygiskDecision) {
+      case 'off': return tr('Zygisk 开关已关闭', 'Zygisk was switched off', this.appLang);
+      case 'modules_off': return tr('模块总开关已关闭', 'Modules were switched off', this.appLang);
+      case 'safe': return tr('安全模式已阻止加载', 'Blocked by safe mode', this.appLang);
+      case 'auto_safe': return tr('连续启动失败，已自动停用', 'Disabled after repeated boot failures', this.appLang);
+      case 'counter_error': return tr('无法写入启动计数，已停用模块', 'Modules disabled because the boot counter could not be saved', this.appLang);
+      case 'unavailable': return tr('加载器不可用，未启动 LSPosed，API 版本未验证',
+        'Loader unavailable. LSPosed was not started. API version unverified.', this.appLang);
+      default: return tr('暂无启动记录', 'No boot record', this.appLang);
+    }
+  }
+
   /** Parts of a module that need attention, one line each. */
   private warnings(flags: string[]): string[] {
     const out: string[] = [];
     if (flags.includes('scripts')) out.push(tr('含开机脚本，会以这台 Android 设备的 root 身份运行', 'Runs scripts as root of this Android device at boot', this.appLang));
-    if (flags.includes('zygisk')) out.push(tr('含 Zygisk 部分：不支持，不会生效', 'Zygisk part: not supported, has no effect', this.appLang));
+    if (flags.includes('zygisk')) {
+      const abis: string[] = [];
+      if (flags.includes('zygisk_arm64')) abis.push('ARM64');
+      if (flags.includes('zygisk_arm32')) abis.push('ARM32');
+      out.push(abis.length > 0
+        ? tr(`Zygisk 文件标注为 ${abis.join(' / ')}，当前版本不会加载`,
+          `Zygisk files labeled ${abis.join(' / ')} will not load in this build.`, this.appLang)
+        : tr('含 Zygisk 文件，未发现标准 ARM 库文件名。当前版本不会加载',
+          'Zygisk files have no standard ARM library names. This build will skip them.', this.appLang));
+    }
     if (flags.includes('sepolicy')) out.push(tr('含 SELinux 规则：不支持，不会生效', 'SELinux rules: not supported, have no effect', this.appLang));
     if (flags.includes('customize')) out.push(tr('安装脚本还没运行，模块可能不完整', 'The install script has not run, the module may be incomplete', this.appLang));
     if (flags.includes('product')) out.push(tr('修改 product / system_ext 分区的部分不会生效', 'Changes to product / system_ext have no effect', this.appLang));
@@ -357,6 +390,13 @@ export struct ModulePanel {
         onSwitch: (v: boolean): void => { this.run('master', v ? 'on' : 'off'); }
       })
 
+      if (this.zygisk || (this.lastZygiskDecision.length > 0 && this.lastZygiskDecision !== 'off')) {
+        Text(tr('上次启动检查（Zygisk）  ', 'Zygisk at last startup · ', this.appLang) + this.lastZygiskText())
+          .fontSize(FontSize.MICRO)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+      }
+
       if (this.master) {
         ModuleSwitchRow({
           title: tr('安全模式', 'Safe Mode', this.appLang),
@@ -369,8 +409,8 @@ export struct ModulePanel {
 
         ModuleSwitchRow({
           title: tr('Zygisk 兼容层（实验性）', 'Zygisk compatibility (experimental)', this.appLang),
-          desc: tr('当前版本仅保存设置，尚不能加载 Zygisk 或 LSPosed。关闭模块或进入安全模式时忽略此设置',
-            'This build saves the preference only. Zygisk and LSPosed cannot load yet. Ignored in safe mode or when modules are off.', this.appLang),
+          desc: tr('开关只保存在本设备，不授予 ROOT。当前版本不会加载 Zygisk 模块或启动 LSPosed。安全模式优先。',
+            'Saves a preference for this device without granting root. This build skips Zygisk modules and LSPosed. Safe mode takes priority.', this.appLang),
           on: this.zygisk,
           onSwitch: (v: boolean): void => { this.run('zygisk', v ? 'on' : 'off'); }
         })

@@ -51,7 +51,7 @@ std::string FinishScript(const std::string& dataBase, const std::string& id, boo
 
 // Call once per boot. Two boots in a row without BootCompleted() put modules
 // into safe mode until the user clears it.
-BootPlan PrepareBoot(const std::string& dataBase);
+BootPlan PrepareBoot(const std::string& dataBase, bool fullBoot = true);
 void BootCompleted(const std::string& dataBase);
 
 using Log = std::function<void(const std::string&)>;
