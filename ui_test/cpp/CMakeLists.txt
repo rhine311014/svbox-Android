@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.5.0)
 project(SvboxUiTest LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
-add_library(entry SHARED mock_entry.cpp)
+add_library(entry SHARED mock_entry.cpp modules/module_store.cpp)
 target_compile_options(entry PRIVATE -Wall -Wextra)
-target_link_libraries(entry PRIVATE ace_napi.z ace_ndk.z native_window native_drawing hilog_ndk.z)
+target_link_libraries(entry PRIVATE ace_napi.z ace_ndk.z native_window native_drawing hilog_ndk.z z)

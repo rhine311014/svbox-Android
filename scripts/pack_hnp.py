@@ -45,6 +45,7 @@ def main() -> None:
         (os.path.join(repo, "wm_agent", "libsvbox_wm_jni.so"), "svbox_0.1.0/bin/libsvbox_wm_jni.so"),
         (os.path.join(repo, "wm_agent", "svbox-wm-agent.jar"), "svbox_0.1.0/bin/svbox-wm-agent.jar"),
         (os.path.join(repo, "ime_bridge", "SvboxHostIme.apk"), "svbox_0.1.0/bin/SvboxHostIme.apk"),
+        (os.path.join(repo, "root_manager", "SvboxRootManager.apk"), "svbox_0.1.0/bin/SvboxRootManager.apk"),
     ]
     if has_qemu_arm:
         bins.append((qemu_arm_bin, "svbox_0.1.0/bin/qemu-arm"))

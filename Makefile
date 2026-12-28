@@ -46,6 +46,9 @@ stage-assets: all
 	@if [ ! -f ime_bridge/SvboxHostIme.apk ]; then \
 		python3 ime_bridge/build.py; \
 	fi
+	@if [ ! -f root_manager/SvboxRootManager.apk ]; then \
+		python3 root_manager/build.py; \
+	fi
 	rm -rf hap/entry/libs/arm64-v8a/libsvbox*.so hap/hnp/arm64-v8a/svbox.hnp
 	@if [ -f codec2_hal/svbox-codec2-service ]; then \
 		mkdir -p hap/entry/libs/arm64-v8a; \

@@ -8,8 +8,8 @@
 #include <iostream>
 
 int main(int argc, char** argv) {
-    if (argc != 7) {
-        fprintf(stderr, "usage: %s SOCK PID_IDS PACKAGES POLICY PROMPT_MS COOLDOWN_MS\n", argv[0]);
+    if (argc != 7 && argc != 9) {
+        fprintf(stderr, "usage: %s SOCK PID_IDS PACKAGES POLICY PROMPT_MS COOLDOWN_MS [MGR_SOCK MANAGER_PKG]\n", argv[0]);
         return 2;
     }
     svbox_su::BrokerConfig cfg;
@@ -19,6 +19,10 @@ int main(int argc, char** argv) {
     cfg.policyPath = argv[4];
     cfg.promptTimeoutMs = atoi(argv[5]);
     cfg.denyCooldownMs = atoi(argv[6]);
+    if (argc == 9) {
+        cfg.mgrSockPath = argv[7];
+        cfg.managerPackage = argv[8];
+    }
     svbox_su::SuBroker broker;
     std::string error;
     if (!broker.Start(cfg, &error)) {

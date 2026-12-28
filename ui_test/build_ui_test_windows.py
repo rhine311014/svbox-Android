@@ -46,6 +46,8 @@ sync(HAP / "entry/src/main/ets", main / "ets")
 sync(HAP / "entry/src/main/resources", main / "resources")
 shutil.rmtree(main / "resources/rawfile", ignore_errors=True)  # Android parts
 sync(HERE / "cpp", main / "cpp")
+sync(HERE.parent / "modules", main / "cpp/modules")  # real code, also in the test build
+sync(HERE.parent / "su", main / "cpp/su")
 sync(HAP / "entry/src/main/cpp/types", main / "cpp/types")
 shutil.copy2(HAP / "entry/oh-package.json5", OUT / "entry/oh-package.json5")
 rules = HAP / "entry/obfuscation-rules.txt"

@@ -254,7 +254,26 @@ adb shell "/system/xbin/su 10123 -c '/system/xbin/su -c id'"
 - [ ] **8.2** 两个 ROOT 开关都关闭并重启：Root 检测应用显示没有 ROOT
 - [ ] **8.3** 重做 4.1 和 4.2，原有功能不受影响
 
-## 9. 结果
+## 9. Android 里的“ROOT 管理”应用
+
+- [ ] **9.1** 打开“允许应用申请 ROOT 权限”并重启：boot.log 有 `appRoot=1` 和 `mgr=1`，Android 桌面出现“ROOT 管理”
+- [ ] **9.2** 能打开，授权列表与 SVBox 设备设置里的一致
+- [ ] **9.3** 在里面关闭某个应用的授权：该应用立即被拒绝；点“移除”：下次重新弹窗
+- [ ] **9.4** 有请求等待确认时，这里只显示数量，不能批准；批准仍要在 SVBox 弹窗里点
+- [ ] **9.5** 关闭 App 级 ROOT 并重启：“ROOT 管理”消失，boot.log 是 `mgr=0`
+
+## 10. 模块
+
+位置：设备设置 → 其他 → 启用模块。说明见 [MODULES.md](MODULES.md)。
+
+- [ ] **10.1** 默认关闭；boot.log 显示 `Modules: off`
+- [ ] **10.2** 安装一个只替换 `system/etc/hosts` 的模块并重启：`cat /system/etc/hosts` 是模块里的内容；停用并重启后还原
+- [ ] **10.3** 带 `system.prop` 的模块重启后 `getprop` 能看到新属性
+- [ ] **10.4** 带 `service.sh` 的模块：日志目录有 `module_<id>_service.sh.log`
+- [ ] **10.5** `post-fs-data.sh` 里写 `sleep 60`：约 10 秒后被终止，仍能进桌面
+- [ ] **10.6** 开机到一半连续停止两次：第三次开机显示安全模式，能进桌面；关闭安全模式后恢复
+
+## 11. 结果
 
 | 部分 | 通过 / 失败 | 备注（报错、errno、日志文件名） |
 |---|---|---|
@@ -265,11 +284,14 @@ adb shell "/system/xbin/su 10123 -c '/system/xbin/su -c id'"
 | 6 授权流程 | | |
 | 7 真实应用 | | |
 | 8 关闭后恢复 | | |
+| 9 ROOT 管理应用 | | |
+| 10 模块 | | |
 
 第 2 到 6 部分和 8 全部通过，才能说这个功能在这台手机上可用。
 
 ## 已知限制（不算测试失败）
 
 - 应用不用 `su` 也能读到 root 的私有文件：svbox 打开文件时不检查权限，拒绝授权挡不住这种读取
-- 不支持 KernelSU、Magisk 和 Zygisk 模块
+- 模块只支持一部分（见 [MODULES.md](MODULES.md)），不支持 KernelSU、Zygisk 和 LSPosed
+- 已获得 ROOT 的应用可以冒用“ROOT 管理”的身份修改已保存的授权（它本来就是 root），但不能批准新的请求，也不能安装模块
 - 只影响 SVBox 里的 Android，不会 ROOT 鸿蒙系统

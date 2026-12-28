@@ -4,6 +4,7 @@
 #include "host_benchmark.h"
 #include "exec_tier_probe.h"
 #include "shared_app_pool.h"
+#include "../../../../../modules/module_store.h"
 #include "xz_tiny.h"
 #include "ohos_bridge/audio_bridge.h"
 #include "ohos_bridge/gpu_bridge.h"
@@ -1441,6 +1442,50 @@ napi_value ListInstanceUserAppsNapi(napi_env env, napi_callback_info info) {
     napi_value out = nullptr;
     napi_create_string_utf8(env, r.c_str(), NAPI_AUTO_LENGTH, &out);
     return out;
+}
+
+struct ModuleCtlAsyncCtx {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::string dataBase;
+    std::string verb;
+    std::string arg;
+    std::string result;
+};
+
+// Module repository of one device; works whether the device runs or not.
+napi_value ModuleCtlAsyncNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value args[4] = {};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    auto* ctx = new ModuleCtlAsyncCtx();
+    const std::string filesDir = argc > 0 ? GetStringArg(env, args[0]) : "";
+    const std::string dataSubdir = argc > 1 ? GetStringArg(env, args[1]) : "";
+    if (!filesDir.empty() && !dataSubdir.empty()) ctx->dataBase = filesDir + "/" + dataSubdir;
+    ctx->verb = argc > 2 ? GetStringArg(env, args[2]) : "";
+    ctx->arg = argc > 3 ? GetStringArg(env, args[3]) : "";
+
+    napi_value promise = nullptr;
+    napi_create_promise(env, &ctx->deferred, &promise);
+    napi_value name = nullptr;
+    napi_create_string_utf8(env, "svbox_module_ctl", NAPI_AUTO_LENGTH, &name);
+    napi_create_async_work(
+        env, nullptr, name,
+        [](napi_env, void* data) {
+            auto* c = static_cast<ModuleCtlAsyncCtx*>(data);
+            c->result = svbox_mod::Control(c->dataBase, c->verb, c->arg);
+        },
+        [](napi_env env, napi_status, void* data) {
+            auto* c = static_cast<ModuleCtlAsyncCtx*>(data);
+            napi_value val = nullptr;
+            napi_create_string_utf8(env, c->result.c_str(), NAPI_AUTO_LENGTH, &val);
+            napi_resolve_deferred(env, c->deferred, val);
+            napi_delete_async_work(env, c->work);
+            delete c;
+        },
+        ctx, &ctx->work);
+    napi_queue_async_work(env, ctx->work);
+    return promise;
 }
 
 napi_value GetSharedPkgDirNapi(napi_env env, napi_callback_info info) {
@@ -3268,6 +3313,7 @@ napi_value Init(napi_env env, napi_value exports) {
         { "shareInstanceAppAsync", nullptr, ShareInstanceAppAsyncNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "removeSharedApp", nullptr, RemoveSharedAppNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "listSharedApps", nullptr, ListSharedAppsNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "moduleCtlAsync", nullptr, ModuleCtlAsyncNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "listInstanceUserApps", nullptr, ListInstanceUserAppsNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getSharedPkgDir", nullptr, GetSharedPkgDirNapi, nullptr, nullptr, nullptr, napi_default, nullptr },
         // Headless NativeChildProcess Daemon Manager API

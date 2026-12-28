@@ -52,6 +52,7 @@ add_library(entry SHARED
     userspace_exec_tramp.S
     xz_tiny.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../su/su_broker.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../modules/module_store.cpp
     ${SVBOX_BUILTIN_DAEMONS}
     ${SVBOX_NET_DAEMON_SRCS}
 )

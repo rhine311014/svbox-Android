@@ -63,6 +63,10 @@ ime_bridge/.tools/
 ime_bridge/build/
 ime_bridge/SvboxHostIme.apk
 
+# Guest root manager build artifacts
+root_manager/build/
+root_manager/SvboxRootManager.apk
+
 # Cross-platform benchmark suite signing keys & build/run artifacts
 bench_suite/.tools/
 bench_suite/build/

@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -23,6 +24,9 @@ namespace svbox_su {
 
 struct BrokerConfig {
     std::string sockPath;         // Host path of the guest's /dev/socket/svbox_su
+    std::string mgrSockPath;      // Host path of /dev/socket/svbox_su_mgr; empty disables it
+    std::string managerPackage = "org.svbox.rootmanager";
+    std::function<std::string()> moduleList; // JSON for the manager's read-only module list
     std::string pidIdsDir;        // <mount-scratch>/.pid_ids
     std::string packagesListPath; // Host path of /data/system/packages.list
     std::string policyPath;       // Remembered answers; outside every guest mount
@@ -66,6 +70,12 @@ private:
         bool allow = false;
         int64_t timeS = 0;
     };
+    struct MgrClient {
+        int fd = -1;
+        uint32_t uid = 0;
+        std::string buf;
+        int64_t deadlineMs = 0;
+    };
     struct LogEntry {
         int64_t timeS = 0;
         uint32_t uid = 0;
@@ -77,10 +87,14 @@ private:
 
     void Loop();
     void AcceptLocked();
+    void AcceptMgrLocked();
+    void ReadMgrLocked(MgrClient& c);
+    std::string ControlLocked(const std::string& command, bool guestManager);
     void ReadLocked(Client& c);
     void EvaluateLocked(Client& c);
     void DecideLocked(Client& c, bool allow, const char* reason);
     bool PeerUid(int fd, uint32_t& uid) const;
+    bool PeerIds(int fd, uint32_t& ruid, uint32_t& euid) const;
     std::vector<std::string> PackagesOf(uint32_t uid) const;
     void LoadPoliciesLocked();
     bool SavePoliciesLocked() const;
@@ -92,9 +106,11 @@ private:
     BrokerConfig cfg_;
     bool running_ = false;
     int listenFd_ = -1;
+    int mgrListenFd_ = -1;
     int wakeFd_[2] = { -1, -1 };
     std::thread thread_;
     std::vector<Client> clients_;
+    std::vector<MgrClient> mgrClients_;
     std::map<uint32_t, Policy> policies_;
     std::map<uint32_t, int64_t> cooldownUntilMs_;
     std::deque<LogEntry> log_;

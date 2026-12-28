@@ -1,6 +1,8 @@
 // UI test build only: a stand-in for the real libentry.so. It has no Android, no svbox and no
 // ROOT. It answers the ArkTS pages with made-up states and draws a test picture into app windows.
 // default_exports.inc is generated from types/libentry/Index.d.ts by build_ui_test_windows.py.
+#include "modules/module_store.h"
+
 #include <ace/xcomponent/native_interface_xcomponent.h>
 #include <hilog/log.h>
 #include <napi/native_api.h>
@@ -692,6 +694,11 @@ FN(F_daemonGetStatus) { Args a(e, info); LOCK; return Str(e, StatusJson(a.S(0)))
 FN(F_daemonListRunning) { (void)info; LOCK; return Str(e, Running() ? "[" + StatusJson(g_runId) + "]" : "[]"); }
 FN(F_daemonWmRpcAsync) { Args a(e, info); const std::string c = a.S(1); return Async(e, [c] { return Rpc(c); }); }
 FN(F_daemonSuCtl) { Args a(e, info); LOCK; return Str(e, SuCtl(a.S(1))); }
+FN(F_moduleCtlAsync) {
+    Args a(e, info);
+    const std::string base = a.S(0) + "/" + a.S(1), verb = a.S(2), arg = a.S(3);
+    return Async(e, [=] { return svbox_mod::Control(base, verb, arg); });
+}
 FN(F_daemonPollWmEvents) {
     (void)info;
     LOCK;

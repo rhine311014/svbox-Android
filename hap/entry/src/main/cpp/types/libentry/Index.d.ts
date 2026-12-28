@@ -237,6 +237,7 @@ export const shareInstanceAppAsync: (
 ) => Promise<string>;
 export const removeSharedApp: (filesDir: string, pkg: string) => string;
 export const listSharedApps: (filesDir: string) => string;
+export const moduleCtlAsync: (filesDir: string, dataSubdir: string, verb: string, arg: string) => Promise<string>;
 export const listInstanceUserApps: (filesDir: string, dataSubdir: string) => string;
 export const getSharedPkgDir: (filesDir: string, pkg: string) => string;
 

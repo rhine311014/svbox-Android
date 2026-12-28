@@ -224,6 +224,8 @@ private:
     std::atomic<bool> enableRoot_{true};
     std::atomic<bool> enableAppRoot_{false};
     svbox_su::SuBroker suBroker_;
+    // Runs one module script as guest root and waits; kills it after timeoutMs.
+    void RunModuleScript(const std::string& id, const std::string& script, const std::string& logDir, int timeoutMs);
     std::atomic<bool> enableGms_{false};
     std::string gmsMode_ = "none";
     std::atomic<int32_t> adbPort_{5555};

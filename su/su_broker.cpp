@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "su_broker.h"
 
+#include "display_text.h"
 #include "su_proto.h"
 
 #include <algorithm>
@@ -23,8 +24,9 @@ namespace {
 
 constexpr size_t kMaxClients = 64;
 constexpr size_t kMaxClientsPerUid = 8;
+constexpr size_t kMaxMgrClients = 4;
+constexpr size_t kMaxMgrLine = 8192;
 constexpr size_t kMaxLog = 100;
-constexpr size_t kMaxShownChars = 200;
 constexpr int kReadTimeoutMs = 3000;
 constexpr uint32_t kUserRange = 100000;
 constexpr uint32_t kShellUid = 2000;
@@ -51,50 +53,6 @@ bool ValidPackage(const std::string& s) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                c == '.' || c == '_';
     });
-}
-
-// The app chooses this text and the user reads it in the prompt: valid UTF-8
-// on one line, without controls or characters that hide or reorder text.
-std::string DisplayText(const std::string& in) {
-    std::string out;
-    size_t shown = 0;
-    for (size_t i = 0; i < in.size();) {
-        if (shown == kMaxShownChars) { out += "..."; break; }
-        const unsigned char c = static_cast<unsigned char>(in[i]);
-        const size_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
-        uint32_t cp = len == 1 ? c : len == 2 ? c & 0x1fu : len == 3 ? c & 0x0fu : c & 0x07u;
-        bool ok = len != 0 && i + len <= in.size();
-        for (size_t k = 1; ok && k < len; ++k) {
-            const unsigned char d = static_cast<unsigned char>(in[i + k]);
-            ok = (d & 0xc0) == 0x80;
-            cp = (cp << 6) | (d & 0x3fu);
-        }
-        ok = ok && !(len == 2 && cp < 0x80) && !(len == 3 && cp < 0x800) &&
-             !(len == 4 && (cp < 0x10000 || cp > 0x10ffff)) && !(cp >= 0xd800 && cp <= 0xdfff);
-        ++shown;
-        if (!ok) { out += '?'; ++i; continue; }
-        const bool hidden = (cp >= 0x7f && cp < 0xa0) || cp == 0xad || cp == 0x61c ||
-                            (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x202e) ||
-                            (cp >= 0x2060 && cp <= 0x206f) || cp == 0xfeff;
-        if (cp < 0x20) out += ' ';
-        else if (hidden) out += '?';
-        else out.append(in, i, len);
-        i += len;
-    }
-    return out;
-}
-
-std::string JsonString(const std::string& s) {
-    std::string out = "\"";
-    for (unsigned char c : s) {
-        if (c == '"' || c == '\\') { out += '\\'; out += static_cast<char>(c); }
-        else if (c < 0x20) {
-            char buf[8];
-            snprintf(buf, sizeof(buf), "\\u%04x", c);
-            out += buf;
-        } else out += static_cast<char>(c);
-    }
-    return out + "\"";
 }
 
 std::string ErrorJson(const std::string& what) {
@@ -126,9 +84,10 @@ bool SuBroker::Start(const BrokerConfig& cfg, std::string* error) {
     auto fail = [&](const std::string& what) {
         if (error) *error = what + ": " + strerror(errno);
         if (listenFd_ >= 0) close(listenFd_);
+        if (mgrListenFd_ >= 0) close(mgrListenFd_);
         if (wakeFd_[0] >= 0) close(wakeFd_[0]);
         if (wakeFd_[1] >= 0) close(wakeFd_[1]);
-        listenFd_ = wakeFd_[0] = wakeFd_[1] = -1;
+        listenFd_ = mgrListenFd_ = wakeFd_[0] = wakeFd_[1] = -1;
         return false;
     };
     if (thread_.joinable()) {
@@ -151,10 +110,29 @@ bool SuBroker::Start(const BrokerConfig& cfg, std::string* error) {
     // Container root only: `su` connects with effective uid 0.
     if (chmod(cfg.sockPath.c_str(), 0600) != 0) return fail("chmod");
     if (listen(listenFd_, 16) != 0) return fail("listen");
+    if (!cfg.mgrSockPath.empty()) {
+        if (cfg.mgrSockPath.size() >= sizeof(sa.sun_path) || !ValidPackage(cfg.managerPackage)) {
+            errno = ENAMETOOLONG;
+            return fail("manager socket path");
+        }
+        std::memset(&sa, 0, sizeof(sa));
+        sa.sun_family = AF_UNIX;
+        std::memcpy(sa.sun_path, cfg.mgrSockPath.c_str(), cfg.mgrSockPath.size() + 1);
+        mgrListenFd_ = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (mgrListenFd_ < 0) return fail("manager socket");
+        unlink(cfg.mgrSockPath.c_str());
+        if (bind(mgrListenFd_, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa)) != 0)
+            return fail("manager bind");
+        // The manager runs as an ordinary app uid; identity is checked from
+        // peer credentials and packages.list on accept, not file mode.
+        if (chmod(cfg.mgrSockPath.c_str(), 0666) != 0) return fail("manager chmod");
+        if (listen(mgrListenFd_, 4) != 0) return fail("manager listen");
+    }
     {
         std::lock_guard<std::mutex> lk(mu_);
         cfg_ = cfg;
         clients_.clear();
+        mgrClients_.clear();
         cooldownUntilMs_.clear();
         log_.clear();
         LoadPoliciesLocked();
@@ -176,11 +154,15 @@ void SuBroker::Stop() {
     std::lock_guard<std::mutex> lk(mu_);
     for (auto& c : clients_) close(c.fd); // EOF: `su` denies
     clients_.clear();
+    for (auto& c : mgrClients_) close(c.fd);
+    mgrClients_.clear();
     close(listenFd_);
+    if (mgrListenFd_ >= 0) close(mgrListenFd_);
     close(wakeFd_[0]);
     close(wakeFd_[1]);
-    listenFd_ = wakeFd_[0] = wakeFd_[1] = -1;
+    listenFd_ = mgrListenFd_ = wakeFd_[0] = wakeFd_[1] = -1;
     unlink(cfg_.sockPath.c_str());
+    if (!cfg_.mgrSockPath.empty()) unlink(cfg_.mgrSockPath.c_str());
 }
 
 void SuBroker::Wake() const {
@@ -196,8 +178,14 @@ void SuBroker::Loop() {
             if (!running_) return;
             pfds.push_back({ listenFd_, POLLIN, 0 });
             pfds.push_back({ wakeFd_[0], POLLIN, 0 });
+            pfds.push_back({ mgrListenFd_, POLLIN, 0 });
             const int64_t now = NowMs();
             for (const auto& c : clients_) {
+                pfds.push_back({ c.fd, POLLIN, 0 });
+                const int64_t left = std::max<int64_t>(0, c.deadlineMs - now);
+                if (timeout < 0 || left < timeout) timeout = static_cast<int>(left);
+            }
+            for (const auto& c : mgrClients_) {
                 pfds.push_back({ c.fd, POLLIN, 0 });
                 const int64_t left = std::max<int64_t>(0, c.deadlineMs - now);
                 if (timeout < 0 || left < timeout) timeout = static_cast<int>(left);
@@ -213,10 +201,15 @@ void SuBroker::Loop() {
             if (pfds[1].revents) while (read(wakeFd_[0], sink, sizeof(sink)) > 0) {}
             // Only this thread adds or removes clients, so the indexes still
             // match the poll set.
-            for (size_t i = 0; i + 2 < pfds.size(); ++i) {
-                if (pfds[i + 2].revents) ReadLocked(clients_[i]);
+            const size_t suCount = clients_.size();
+            for (size_t i = 0; i < suCount; ++i) {
+                if (pfds[i + 3].revents) ReadLocked(clients_[i]);
+            }
+            for (size_t i = 0; i < mgrClients_.size(); ++i) {
+                if (pfds[3 + suCount + i].revents) ReadMgrLocked(mgrClients_[i]);
             }
             if (pfds[0].revents & POLLIN) AcceptLocked();
+            if (mgrListenFd_ >= 0 && (pfds[2].revents & POLLIN)) AcceptMgrLocked();
         }
         const int64_t now = NowMs();
         for (auto& c : clients_) {
@@ -234,6 +227,12 @@ void SuBroker::Loop() {
         clients_.erase(std::remove_if(clients_.begin(), clients_.end(),
                                       [](const Client& c) { return c.fd < 0; }),
                        clients_.end());
+        for (auto& c : mgrClients_) {
+            if (c.fd >= 0 && now >= c.deadlineMs) { close(c.fd); c.fd = -1; }
+        }
+        mgrClients_.erase(std::remove_if(mgrClients_.begin(), mgrClients_.end(),
+                                         [](const MgrClient& c) { return c.fd < 0; }),
+                          mgrClients_.end());
     }
 }
 
@@ -249,7 +248,7 @@ int SuBroker::PendingCount() const {
 // The caller's container uid. svbox publishes {r,e,s,fs uid, r,e,s,fs gid}
 // for each process; the set-user-ID `su` shows the app as real and root as
 // effective uid. Anything else is not `su`.
-bool SuBroker::PeerUid(int fd, uint32_t& uid) const {
+bool SuBroker::PeerIds(int fd, uint32_t& ruid, uint32_t& euid) const {
     struct ucred cred = {};
     socklen_t len = sizeof(cred);
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0 || cred.pid <= 0) return false;
@@ -260,9 +259,65 @@ bool SuBroker::PeerUid(int fd, uint32_t& uid) const {
     uint32_t ids[8] = {};
     const ssize_t n = read(f, ids, sizeof(ids));
     close(f);
-    if (n != static_cast<ssize_t>(sizeof(ids)) || ids[1] != 0) return false;
-    uid = ids[0];
+    if (n != static_cast<ssize_t>(sizeof(ids))) return false;
+    ruid = ids[0];
+    euid = ids[1];
     return true;
+}
+
+bool SuBroker::PeerUid(int fd, uint32_t& uid) const {
+    uint32_t euid = 0;
+    return PeerIds(fd, uid, euid) && euid == 0;
+}
+
+void SuBroker::AcceptMgrLocked() {
+    for (;;) {
+        const int fd = accept4(mgrListenFd_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+        if (fd < 0) return;
+        uint32_t ruid = 0, euid = 0;
+        const auto pkgs = PeerIds(fd, ruid, euid) ? PackagesOf(ruid) : std::vector<std::string>{};
+        // Only the preinstalled manager in the primary user may manage
+        // policies, and only as itself: a set-user-ID helper must not lend
+        // it another identity.
+        const bool ok = ruid == euid && ruid < kUserRange && Promptable(ruid) &&
+                        std::find(pkgs.begin(), pkgs.end(), cfg_.managerPackage) != pkgs.end() &&
+                        mgrClients_.size() < kMaxMgrClients;
+        if (!ok) { close(fd); continue; }
+        MgrClient c;
+        c.fd = fd;
+        c.uid = ruid;
+        c.deadlineMs = NowMs() + kReadTimeoutMs;
+        mgrClients_.push_back(std::move(c));
+    }
+}
+
+void SuBroker::ReadMgrLocked(MgrClient& c) {
+    if (c.fd < 0) return;
+    char buf[4096];
+    const ssize_t n = recv(c.fd, buf, sizeof(buf), MSG_DONTWAIT);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
+    if (n <= 0) { close(c.fd); c.fd = -1; return; }
+    c.buf.append(buf, static_cast<size_t>(n));
+    c.deadlineMs = NowMs() + kReadTimeoutMs;
+    for (;;) {
+        const size_t nl = c.buf.find('\n');
+        if (nl == std::string::npos) {
+            if (c.buf.size() > kMaxMgrLine) { close(c.fd); c.fd = -1; }
+            return;
+        }
+        std::string line = c.buf.substr(0, nl);
+        c.buf.erase(0, nl + 1);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::string answer = ControlLocked(line, true) + "\n";
+        size_t done = 0;
+        while (done < answer.size()) {
+            const ssize_t sent = send(c.fd, answer.data() + done, answer.size() - done,
+                                      MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (sent < 0 && errno == EINTR) continue;
+            if (sent <= 0) { close(c.fd); c.fd = -1; return; }
+            done += static_cast<size_t>(sent);
+        }
+    }
 }
 
 void SuBroker::AcceptLocked() {
@@ -441,12 +496,23 @@ std::string SuBroker::StateJsonLocked() const {
 }
 
 std::string SuBroker::Control(const std::string& command) {
+    std::lock_guard<std::mutex> lk(mu_);
+    return ControlLocked(command, false);
+}
+
+std::string SuBroker::ControlLocked(const std::string& command, bool guestManager) {
     std::istringstream in(command);
     std::string verb, a, b, c, extra;
     in >> verb >> a >> b >> c >> extra;
-    std::lock_guard<std::mutex> lk(mu_);
     if (!running_) return ErrorJson("not running");
+    // The guest manager may inspect and change remembered policies, but
+    // approving a live prompt stays with the host UI.
+    if (guestManager && verb != "state" && verb != "policy" && verb != "modules") return ErrorJson("forbidden");
     if (verb == "state" && a.empty()) return StateJsonLocked();
+
+    // Read-only: modules are installed and switched in the host UI.
+    if (verb == "modules" && a.empty())
+        return cfg_.moduleList ? cfg_.moduleList() : ErrorJson("unavailable");
 
     if (verb == "decide" && extra.empty()) {
         uint64_t id = 0;

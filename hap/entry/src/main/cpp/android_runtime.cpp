@@ -6,6 +6,7 @@
 #include "android_runtime.h"
 #include "exec_tier_probe.h"
 #include "shared_app_pool.h"
+#include "../../../../../modules/module_store.h"
 #include "userspace_exec.h"
 #include "ohos_bridge/audio_bridge.h"
 #include "ohos_bridge/avcodec_bridge.h"
@@ -29,6 +30,7 @@
 #include <netdb.h>
 #include <poll.h>
 #include <sched.h>
+#include <set>
 #include <signal.h>
 #include <sstream>
 #include <sys/mman.h>
@@ -5101,6 +5103,19 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
         "service.adb.tcp.port=" + std::to_string(targetAdbPort) + "\n"
         "persist.adb.tcp.port=" + std::to_string(targetAdbPort) + "\n");
 
+    // Modules: properties go after SVBox's own, before propd and the staged build.prop read the file.
+    const svbox_mod::BootPlan modulePlan = svbox_mod::PrepareBoot(dataBase_);
+    std::vector<std::string> moduleLog{ "Modules: " + modulePlan.note }; // boot.log opens below
+    if (!modulePlan.modules.empty()) {
+        std::set<std::string> managed;
+        {
+            std::ifstream ov(overrideProp);
+            for (std::string line; std::getline(ov, line);) managed.insert(line.substr(0, line.find('=')));
+        }
+        const std::string props = svbox_mod::Props(modulePlan, managed, [&](const std::string& s) { moduleLog.push_back(s); });
+        if (!props.empty()) std::ofstream(overrideProp, std::ios::app) << props;
+    }
+
     unlink((ipcDir + "/hwcomposer.sock").c_str());
     unlink((ipcDir + "/gfxstream.sock").c_str());
     unlink((ipcDir + "/gfxstream.sock.present").c_str());
@@ -5764,6 +5779,9 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
                 stat(suDst.c_str(), &suSt) == 0 && (suSt.st_mode & S_ISUID)) {
                 svbox_su::BrokerConfig suCfg;
                 suCfg.sockPath = sockDir + "/svbox_su";
+                suCfg.mgrSockPath = sockDir + "/svbox_su_mgr";
+                suCfg.managerPackage = "org.svbox.rootmanager";
+                suCfg.moduleList = [base = dataBase_] { return svbox_mod::Control(base, "list", ""); };
                 suCfg.pidIdsDir = runBase_ + "/tmpfs/.pid_ids";
                 suCfg.packagesListPath = dataBase_ + "/data/system/packages.list";
                 suCfg.policyPath = dataBase_ + "/su_policy.tsv";
@@ -5797,12 +5815,34 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
                 }
             }
         }
+        // Guest root manager: only alongside a working app-root broker, so
+        // turning app root off also removes the manager from the guest.
+        bool hasRootManager = false;
+        if (appRootReady) {
+            const std::string mgrApkSrc =
+                pickFirst3(guestBin + "/SvboxRootManager.apk", hnpBin + "/SvboxRootManager.apk",
+                           androidDir_ + "/root_manager/SvboxRootManager.apk");
+            if (FileExists(mgrApkSrc)) {
+                MkdirP(injectLayer_ + "/system/app/SvboxRootManager");
+                const std::string mgrDst =
+                    injectLayer_ + "/system/app/SvboxRootManager/SvboxRootManager.apk";
+                if (CopyRegularFile(mgrApkSrc, mgrDst)) {
+                    chmod(mgrDst.c_str(), 0644);
+                    hasRootManager = true;
+                }
+            } else {
+                logLine("App root: manager APK missing, guest manager unavailable");
+            }
+        }
+        // Last, so that module files never replace what SVBox staged above.
+        if (!modulePlan.modules.empty()) svbox_mod::ApplyFiles(modulePlan, injectLayer_, logLine);
         logLine("Staged injectLayer=" + injectLayer_ + " (gpuLibs=" + std::to_string(gpuCopied) +
                 ", audioHal=" + std::to_string(!audioHalPath_.empty()) +
                 ", cameraStub=" + std::to_string(!cameraSvcPath_.empty()) +
                 ", hostIme=" + std::to_string(hasHostIme) +
                 ", root=" + std::to_string(allowRoot) +
-                ", appRoot=" + std::to_string(appRootReady) + ")");
+                ", appRoot=" + std::to_string(appRootReady) +
+                ", mgr=" + std::to_string(hasRootManager) + ")");
     }
 
     // Start Layer 2 ohos_bridge services (display, evdev touch/kbd/gamepad, OHAudio, USB/serial)
@@ -6370,6 +6410,11 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
         bootanimPid_.store(runSvbox("bootanimation", { "-e", sfLdPath, "system/bin/bootanimation" }));
         if (!SleepCancelableMs(40)) return;
 
+        for (const auto& m : modulePlan.modules) {
+            if (m.postFsData) RunModuleScript(m.id, "post-fs-data.sh", logDir, 10000);
+            if (!running_.load()) return;
+        }
+
         int zfd = MakeListenUnix(sockDir + "/zygote");
         int ufd = MakeListenUnix(sockDir + "/usap_pool_primary");
         int z32fd = has32Bit_ ? MakeListenUnix(sockDir + "/zygote_secondary") : -1;
@@ -6450,7 +6495,7 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
         const int maxCachedProcs = (memTierPost <= 2048) ? 8
                                  : (memTierPost <= 4096) ? 12
                                  : (memTierPost <= 6144) ? 16 : 24;
-        std::thread([this, zygPid, zygCmd, zfd, ufd, targetHz, allowRoot, hasWmAgent, gmsActive, maxCachedProcs, wmSockCopy, logDir]() mutable {
+        std::thread([this, zygPid, zygCmd, zfd, ufd, targetHz, allowRoot, hasWmAgent, gmsActive, maxCachedProcs, wmSockCopy, logDir, modulePlan]() mutable {
             int zygRetries = 0;
             auto checkZygoteDead = [&]() -> bool {
                 if (zygPid <= 0 || !running_.load()) return false;
@@ -6573,8 +6618,16 @@ void AndroidRuntime::BootWorker(std::string mode, int32_t width, int32_t height)
             }
             if (!running_.load()) return;
 
+            for (const auto& m : modulePlan.modules) {
+                if (m.service) std::thread(&AndroidRuntime::RunModuleScript, this, m.id, "service.sh", logDir, 300000).detach();
+            }
+
             auto runPostBootSettings = [&]() {
                 if (!running_.load()) return;
+                svbox_mod::BootCompleted(dataBase_);
+                for (const auto& m : modulePlan.modules) {
+                    if (m.bootCompleted) std::thread(&AndroidRuntime::RunModuleScript, this, m.id, "boot-completed.sh", logDir, 60000).detach();
+                }
                 std::string initCmd =
                     "settings put global activity_manager_constants max_cached_processes=" +
                     std::to_string(maxCachedProcs) + "; "
@@ -6939,6 +6992,28 @@ bool AndroidRuntime::RunGuestCmd(const std::string& shCmd, const std::string& ou
         }
     }).detach();
     return true;
+}
+
+void AndroidRuntime::RunModuleScript(const std::string& id, const std::string& script,
+                                     const std::string& logDir, int timeoutMs) {
+    if (!running_.load()) return;
+    const std::string dir = std::string(svbox_mod::kGuestDir) + "/" + id;
+    std::vector<std::string> argv = BaseSvboxArgs();
+    argv.insert(argv.end(), { "-e", "MODDIR=" + dir, "-e", "SVBOX_MODULES=1", "--",
+                              "system/bin/sh", dir + "/" + script });
+    const pid_t pid = Spawn(argv, false, logDir + "/module_" + id + "_" + script + ".log");
+    if (pid <= 0) return;
+    bool done = false;
+    // Stop() may kill and reap it first; waitpid then fails, which also ends the wait.
+    for (int waited = 0; !(done = waitpid(pid, nullptr, WNOHANG) != 0) && waited < timeoutMs; waited += 50) usleep(50000);
+    if (!done) {
+        OH_LOG_WARN(LOG_APP, "Module %{public}s: %{public}s timed out", id.c_str(), script.c_str());
+        kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
+        waitpid(pid, nullptr, 0);
+    }
+    std::lock_guard<std::mutex> lk(procMu_);
+    pids_.erase(std::remove(pids_.begin(), pids_.end(), pid), pids_.end());
 }
 
 std::string AndroidRuntime::InstallApkSync(const std::string& guestApkPath) {

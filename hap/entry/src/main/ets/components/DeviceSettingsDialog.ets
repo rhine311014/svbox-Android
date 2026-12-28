@@ -34,6 +34,7 @@ import { daemonClient, DaemonRuntimeStatus } from '../common/DaemonClient';
 import { getAppLang, tr } from '../common/I18n';
 import { imageManager } from '../common/ImageManager';
 import { LocationPanel } from './LocationPanel';
+import { ModulePanel } from './ModulePanel';
 import { RootAccessPanel } from './RootAccessPanel';
 import { resolveBestBackupDir, resolveBestShareDir } from '../common/UserDirHelper';
 import {
@@ -2934,6 +2935,13 @@ export struct DeviceSettingsSheet {
         if (this.draftEnableAppRoot && this.instance) {
           RootAccessPanel({
             instanceId: this.instance.id,
+            onToast: (msg: string): void => { this.onToast(msg); }
+          })
+        }
+        if (this.instance && this.filesDir.length > 0) {
+          ModulePanel({
+            filesDir: this.filesDir,
+            dataSubdir: this.instance.dataSubdir,
             onToast: (msg: string): void => { this.onToast(msg); }
           })
         }
